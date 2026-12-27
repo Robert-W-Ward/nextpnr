@@ -301,15 +301,40 @@ def create_gpio(cv, tt, ports):
             tt.add_bel_pin(bel, "O", ports.get_port("GPIO", z, "DATAIN", 0), PinType.OUTPUT)
 
 def create_clkbuf(cv, tt, ports):
-    for z in range(4):
-        if z != 2:
-            continue # TODO: why do other Zs not work?
-        # For now we only consider the input path from general routing, other inputs like dedicated clock pins are
-        # still a TODO
-        bel = tt.create_bel(f"CLKBUF[{z}]", "MISTRAL_CLKENA", z=BelZ.CLKBUF0 + z)
-        tt.add_bel_pin(bel, "A", ports.get_port("CMUXHG", -1, "CLKIN", z), PinType.INPUT)
-        tt.add_bel_pin(bel, "Q", ports.get_port("CMUXHG", z, "CLKOUT"), PinType.OUTPUT)
-        # TODO: enable pin
+    # Only lane 2 supports general routing in this backend.
+    bel = tt.create_bel("CLKBUF[2]", "MISTRAL_CLKENA", z=BelZ.CLKBUF2)
+    tt.add_bel_pin(bel, "A", ports.get_port("CMUXHG", -1, "CLKIN", 2), PinType.INPUT)
+    tt.add_bel_pin(bel, "Q", ports.get_port("CMUXHG", 2, "CLKOUT"), PinType.OUTPUT)
+    if args.device == "e50f" and ports.locs == [(0, 22)]:
+        # e50f-p2p: C3/C0 feed PLLIN7/4. Model only the measured GCLK2/1
+        # selections. Don't offer lane 1 to the general clock placer.
+        other = tt.create_bel("CLKBUF[1]", "MISTRAL_PLLBUF", z=BelZ.CLKBUF1)
+        tt.add_bel_pin(other, "Q", ports.get_port("CMUXHG", 1, "CLKOUT"), PinType.OUTPUT)
+        for buf, counter in ((bel, 3), (other, 0)):
+            src, dst = f"PLLCOUT[{counter}]", f"PLLIN[{4 + counter}]"
+            tt.create_wire(src, "PLLCOUT")
+            tt.create_wire(dst, "PLLIN")
+            tt.create_pip(src, dst, "PLLIN")
+            tt.add_bel_pin(buf, "PLLIN", dst, PinType.INPUT)
+
+def create_fpll(cv, tt, ports):
+    if args.device != "e50f" or ports.locs != [(0, 0)]:
+        return
+    bel = tt.create_bel("FPLL", "altera_pll", z=BelZ.FPLL)
+    tt.add_bel_pin(bel, "rst", ports.get_port("FPLL", -1, "NRESET0"), PinType.INPUT)
+    tt.add_bel_pin(bel, "locked", ports.get_port("FPLL", -1, "LOCK0"), PinType.OUTPUT)
+    # The dedicated COMBOUT tap branches from the same input as GPIO.O.
+    # Its selector is a block mux, not a fabric routing bit.
+    pad = cv.port_to_rnode(22, 0, "GPIO", 0, "DATAIN", 0)
+    assert pad is not None
+    tap = create_input(tt, ports.locs, [pad], ports.nodes, "PLLTAP")
+    tt.create_wire("PLLREF", "PLLREF")
+    tt.create_pip(tap, "PLLREF", "PLLREF")
+    tt.add_bel_pin(bel, "refclk", "PLLREF", PinType.INPUT)
+    for index, counter in enumerate((3, 0)):
+        wire = f"PLLCOUT[{counter}]"
+        tt.create_wire(wire, "PLLCOUT")
+        tt.add_bel_pin(bel, f"outclk[{index}]", wire, PinType.OUTPUT)
 
 def create_control(cv, tt, ports):
     bel = tt.create_bel("cyclonev_oscillator", "cyclonev_oscillator", z=BelZ.OSCILLATOR)
@@ -360,7 +385,7 @@ MISTRAL_BELS = {
     # "DLL": [],
     # "DQS16": [],
     # "DSP": [],
-    # "FPLL": [],
+    "FPLL": create_fpll,
     "GPIO": create_gpio,
     # "HIP": [],
     # "HMC": [],
@@ -508,11 +533,13 @@ def main():
         for y in range(height):
             blocks = tuple(cv.pos_get_bels(x, y))
             names = tuple([cv.rnode_name(rnode) for rnode in rnodes[x][y]])
-            tiles.setdefault((blocks, names), []).append((x, y))
+            # These sites gain dedicated PLL wiring not shared by their peers.
+            pll_site = (x, y) if args.device == "e50f" and (x, y) in ((0, 0), (0, 22)) else None
+            tiles.setdefault((blocks, names, pll_site), []).append((x, y))
             for i, rnode in enumerate(rnodes[x][y]):
                 nodes[rnode] = [NodeWire(x, y, i)]
 
-    for (blocks, names), locs in tiles.items():
+    for (blocks, names, _), locs in tiles.items():
         tt_name = f"{'+'.join(blocks) or 'NULL'}_{len(ch.tile_types)}"
         tt = ch.create_tile_type(tt_name)
         wires = create_routing(cv, tt, locs, names, rnodes, nodes)
@@ -526,6 +553,11 @@ def main():
     for wires in nodes.values():
         if len(wires) > 1:
             ch.add_node(wires)
+
+    if args.device == "e50f":
+        for counter in (3, 0):
+            wire = f"PLLCOUT[{counter}]"
+            ch.add_node([NodeWire(0, 0, wire), NodeWire(0, 22, wire)])
 
     # Carry/share chain between LABs
     for x in range(width):

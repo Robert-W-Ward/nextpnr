@@ -169,9 +169,16 @@ struct MistralGlobalRouter
             CellInfo *drv = ni->driver.cell;
             if (drv == nullptr)
                 continue;
-            if (drv->type.in(id_MISTRAL_CLKENA, id_MISTRAL_CLKBUF)) {
+            if (drv->type.in(id_MISTRAL_CLKENA, id_MISTRAL_CLKBUF, id_MISTRAL_PLLBUF) ||
+                (drv->type == id_altera_pll && ni->driver.port != id_locked)) {
                 route_clk_net(ni);
                 continue;
+            }
+            // Only the refclk sink is dedicated; M9 can also feed fabric.
+            if (drv->type == id_MISTRAL_IB) {
+                for (auto usr : ni->users.enumerate())
+                    if (usr.value.cell->type == id_altera_pll && usr.value.port == id_refclk)
+                        backwards_bfs_route(ni, usr.index, 1, true, [](PipId) { return true; });
             }
         }
     }

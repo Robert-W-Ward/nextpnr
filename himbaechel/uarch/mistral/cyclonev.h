@@ -47,6 +47,7 @@ struct CycloneV
     static constexpr block_type_t GPIO = "GPIO";
     static constexpr block_type_t DQS16 = "DQS16";
     static constexpr block_type_t CMUXHG = "CMUXHG";
+    static constexpr block_type_t FPLL = "FPLL";
     static constexpr block_type_t M10K = "M10K";
 
     // Ports
@@ -193,8 +194,12 @@ struct CycloneV
     }
     void bmux_r_set(block_type_t btype, pos_t pos, bmux_type_t mux, int midx, uint64_t s)
     {
-        // All bits must be given; other than LUT and M10K contents these are small
+        // Mistral's RAM-type fields must be given in full bytes.
         int digits = (mux == std::string(LUT_MASK)) ? 16 : (mux == std::string(RAM)) ? 10 : 2;
+        if (mux == std::string("LOCK_FILTER_CFG_SETTING"))
+            digits = 4;
+        if (mux == std::string("FRACTIONAL_DIVISION_SETTING"))
+            digits = 8;
         std::string value;
         for (int i = digits - 1; i >= 0; i--)
             value += "0123456789abcdef"[(s >> (4 * i)) & 0xf];

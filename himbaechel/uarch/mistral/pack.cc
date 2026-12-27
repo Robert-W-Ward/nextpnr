@@ -21,6 +21,7 @@
 #include "log.h"
 #include "mistral.h"
 #include "nextpnr.h"
+#include "pll.h"
 #include "util.h"
 
 NEXTPNR_NAMESPACE_BEGIN
@@ -569,6 +570,7 @@ struct MistralPacker
         constrain_lutram();
         constrain_lutffs();
         setup_m10ks();
+        pack_plls(ctx, gnd_net);
     }
 };
 }; // namespace

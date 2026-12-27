@@ -72,6 +72,7 @@ void MistralImpl::drawBel(std::vector<GraphicElement> &g, GraphicElement::style_
         g.push_back(el);
         break;
     case id_MISTRAL_CLKENA.index:
+    case id_MISTRAL_PLLBUF.index:
         el.x1 = loc.x + 0.125 + loc.z * 0.20;
         el.x2 = el.x1 + 0.15;
         el.y1 = loc.y + 0.35;
@@ -79,6 +80,7 @@ void MistralImpl::drawBel(std::vector<GraphicElement> &g, GraphicElement::style_
         g.push_back(el);
         break;
     case id_cyclonev_oscillator.index:
+    case id_altera_pll.index:
     case id_cyclonev_hps_interface_mpu_general_purpose.index:
         el.x1 = loc.x + 0.20;
         el.x2 = loc.x + 0.80;

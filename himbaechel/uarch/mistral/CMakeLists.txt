@@ -12,6 +12,8 @@ set(SOURCES
     mistral.h
     pack.cc
     pins.cc
+    pll.cc
+    pll.h
     qsf.cc
 )
 

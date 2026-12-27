@@ -26,6 +26,17 @@ namespace mistral {
 TimingPortClass MistralImpl::getPortTimingClass(const CellInfo *cell, IdString port, int &clockInfoCount) const
 {
     clockInfoCount = 0;
+    if (cell->type == id_altera_pll) {
+        // Asynchronous controls; no PLL recovery/removal or lock-time model.
+        if (port == id_rst)
+            return TMG_ENDPOINT;
+        if (port == id_locked)
+            return TMG_STARTPOINT;
+        if (port == id_refclk)
+            return TMG_CLOCK_INPUT;
+        if (port.str(ctx).find("outclk[") == 0)
+            return TMG_GEN_CLOCK;
+    }
     if (cell->type.in(id_MISTRAL_NOT, id_MISTRAL_BUF, id_MISTRAL_ALUT2, id_MISTRAL_ALUT3, id_MISTRAL_ALUT4,
                       id_MISTRAL_ALUT5, id_MISTRAL_ALUT6)) {
         if (port.in(id_A, id_B, id_C, id_D, id_E, id_F))
