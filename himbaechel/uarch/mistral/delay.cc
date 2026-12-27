@@ -61,6 +61,12 @@ TimingPortClass MistralImpl::getPortTimingClass(const CellInfo *cell, IdString p
             return TMG_COMB_OUTPUT;
         }
     } else if (cell->type == id_MISTRAL_M10K) {
+        if (cell->params.count(id_CFG_TDP)) {
+            if (port.in(id_CLK1, id_CLK2))
+                return TMG_CLOCK_INPUT;
+            clockInfoCount = 1;
+            return cell->ports.at(port).type == PORT_OUT ? TMG_REGISTER_OUTPUT : TMG_REGISTER_INPUT;
+        }
         if (port == id_CLK1) {
             return TMG_CLOCK_INPUT;
         } else if (port.in(id_A1DATA, id_A1EN, id_B1EN) || port.str(ctx).find("A1ADDR") == 0) {
@@ -104,6 +110,26 @@ TimingClockingInfo MistralImpl::getPortClockingInfo(const CellInfo *cell, IdStri
     } else if (cell->type == id_MISTRAL_M10K) {
         timing.clock_port = id_CLK1;
         timing.edge = RISING_EDGE;
+        if (cell->params.count(id_CFG_TDP)) {
+            // As in DeanoC/nextpnr 219c260e, time each side to its own
+            // clock. Reuse the backend's approximate M10K delay values.
+            const auto &name = port.str(ctx);
+            timing.clock_port = name.front() == 'B' ? id_CLK2 : id_CLK1;
+            if (cell->ports.at(port).type == PORT_OUT) {
+                timing.clockToQ = DelayQuad{1004};
+            } else {
+                timing.hold = DelayPair{42, 42};
+                if (port.in(id_A1EN, id_B1EN))
+                    timing.setup = DelayPair{161, 161};
+                else if (port.in(id_A1WE, id_B1WE))
+                    timing.setup = DelayPair{140, 140};
+                else if (name.find("ADDR") != std::string::npos)
+                    timing.setup = DelayPair{125, 125};
+                else
+                    timing.setup = DelayPair{97, 97};
+            }
+            return timing;
+        }
         if (port.str(ctx).find("A1ADDR") == 0 || port.str(ctx).find("B1ADDR") == 0) {
             timing.setup = DelayPair{125, 125};
             timing.hold = DelayPair{42, 42};

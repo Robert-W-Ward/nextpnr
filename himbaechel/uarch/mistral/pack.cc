@@ -390,12 +390,92 @@ struct MistralPacker
         }
     }
 
+    // Equal-width pin assignment adapted from DeanoC/nextpnr 219c260e,
+    // mistral/pack.cc (setup_tdp_m10k). Both ports are rising-edge,
+    // write-through. The caller must exclude mixed-port collisions.
+    void setup_tdp_m10k(CellInfo *ci)
+    {
+        for (IdString key : {id_CFG_ABITS, id_CFG_DBITS}) {
+            auto it = ci->params.find(key);
+            if (it == ci->params.end() || !it->second.is_fully_def() || it->second.size() > 64 ||
+                it->second.as_int64() != 10)
+                log_error("M10K '%s': true dual-port requires 1024x10 (%s=10).\n", ctx->nameOf(ci), ctx->nameOf(key));
+        }
+        auto init = ci->params.find(id_INIT);
+        if (init == ci->params.end() || !init->second.is_fully_def() || init->second.size() != 10240)
+            log_error("M10K '%s': true dual-port requires a 10240-bit INIT.\n", ctx->nameOf(ci));
+
+        // There is no independent collision mux. Reject extensions (mixed
+        // widths, masks, registered outputs, polarity overrides, etc.) rather
+        // than silently applying the write-through configuration to them.
+        for (auto &param : ci->params) {
+            if (param.first.in(id_CFG_ABITS, id_CFG_DBITS, id_INIT))
+                continue;
+            auto &key = param.first.str(ctx);
+            if (key == "CFG_RDW_MODE_A" || key == "CFG_RDW_MODE_B" || key == "CFG_RDW_MODE_MIXED") {
+                const char *mode = key == "CFG_RDW_MODE_MIXED" ? "DONT_CARE" : "NEW_DATA_NO_NBE_READ";
+                if (param.second != Property(mode))
+                    log_error("M10K '%s': true dual-port requires %s=%s.\n", ctx->nameOf(ci), key.c_str(), mode);
+            } else {
+                log_error("M10K '%s': unsupported true dual-port parameter %s.\n", ctx->nameOf(ci), key.c_str());
+            }
+        }
+
+        // Validate all pins before folding the continuous-enable case.
+        ci->cell_bel_pins.clear();
+        auto input = [&](IdString port, IdString pin) {
+            auto net = ci->getPort(port);
+            if (!net || !net->driver.cell || ci->ports.at(port).type != PORT_IN)
+                log_error("M10K '%s': true dual-port requires connected input %s.\n", ctx->nameOf(ci),
+                          ctx->nameOf(port));
+            if (port.in(id_CLK1, id_CLK2) && (net == gnd_net || net == vcc_net))
+                log_error("M10K '%s': true dual-port requires a nonconstant %s.\n", ctx->nameOf(ci), ctx->nameOf(port));
+            ci->cell_bel_pins[port] = {pin};
+        };
+        input(id_CLK1, ctx->id("CLKIN[0]"));
+        input(id_CLK2, ctx->id("CLKIN[1]"));
+        input(id_A1EN, ctx->id("ENABLE[1]"));
+        input(id_B1EN, ctx->id("ENABLE[0]"));
+        input(id_A1WE, ctx->id("WREN[0]"));
+        input(id_B1WE, ctx->id("WREN[1]"));
+        for (char side : {'A', 'B'}) {
+            for (int bit = 0; bit < 10; bit++) {
+                input(ctx->idf("%c1ADDR[%d]", side, bit), ctx->idf("ADDR%c[%d]", side, bit + 2));
+                // Fan out each data bit to both halves of its own 20-bit bank.
+                IdString data = ctx->idf("%c1DATA[%d]", side, bit);
+                input(data, ctx->idf("DATA%cIN[%d]", side, bit));
+                ci->cell_bel_pins[data].push_back(ctx->idf("DATA%cIN[%d]", side, bit + 10));
+                IdString q = ctx->idf("%c1Q[%d]", side, bit);
+                if (ci->ports.count(q) && ci->ports.at(q).type != PORT_OUT)
+                    log_error("M10K '%s': expected output %s.\n", ctx->nameOf(ci), ctx->nameOf(q));
+                ci->cell_bel_pins[q] = {ctx->idf("DATA%cOUT[%d]", side, bit)};
+            }
+        }
+        for (auto &port : ci->ports)
+            if (!ci->cell_bel_pins.count(port.first))
+                log_error("M10K '%s': unsupported true dual-port pin %s.\n", ctx->nameOf(ci), ctx->nameOf(port.first));
+        // Quartus bypasses both clock enables for continuously active
+        // ports. Keep the explicit routes if either enable is dynamic.
+        if (ci->getPort(id_A1EN) == vcc_net && ci->getPort(id_B1EN) == vcc_net) {
+            ci->disconnectPort(id_A1EN);
+            ci->disconnectPort(id_B1EN);
+        }
+        ci->type = id_MISTRAL_M10K;
+        ci->params[id_CFG_TDP] = 1;
+    }
+
     void setup_m10ks()
     {
         for (auto &cell : ctx->cells) {
             CellInfo *ci = cell.second.get();
+            if (ci->type == id_MISTRAL_M10K_TDP) {
+                setup_tdp_m10k(ci);
+                continue;
+            }
             if (ci->type != id_MISTRAL_M10K)
                 continue;
+            if (ci->params.count(id_CFG_TDP))
+                log_error("M10K '%s': CFG_TDP is internal; use MISTRAL_M10K_TDP.\n", ctx->nameOf(ci));
 
             auto abits = ci->params.at(id_CFG_ABITS).as_int64();
             auto dbits = ci->params.at(id_CFG_DBITS).as_int64();

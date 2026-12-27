@@ -76,8 +76,15 @@ struct CycloneV
     static constexpr bmux_type_t BDFF1L = "BDFF1L";
     static constexpr bmux_type_t BEF_SEL = "BEF_SEL";
     static constexpr bmux_type_t BMODE = "BMODE";
+    static constexpr bmux_type_t BOT_1_CORECLK_SEL = "BOT_1_CORECLK_SEL";
+    static constexpr bmux_type_t BOT_1_INCLK_SEL = "BOT_1_INCLK_SEL";
+    static constexpr bmux_type_t BOT_1_OUTCLK_SEL = "BOT_1_OUTCLK_SEL";
     static constexpr bmux_type_t BOT_CLK_INV = "BOT_CLK_INV";
+    static constexpr bmux_type_t BOT_CLK_SEL = "BOT_CLK_SEL";
+    static constexpr bmux_type_t BOT_CORECLK_SEL = "BOT_CORECLK_SEL";
+    static constexpr bmux_type_t BOT_INCLK_SEL = "BOT_INCLK_SEL";
     static constexpr bmux_type_t BOT_R_SEL = "BOT_R_SEL";
+    static constexpr bmux_type_t BOT_W_INV = "BOT_W_INV";
     static constexpr bmux_type_t BOT_W_SEL = "BOT_W_SEL";
     static constexpr bmux_type_t BPKREG0 = "BPKREG0";
     static constexpr bmux_type_t BPKREG1 = "BPKREG1";
@@ -143,7 +150,11 @@ struct CycloneV
     static constexpr bmux_type_t TEF_SEL = "TEF_SEL";
     static constexpr bmux_type_t TESTSYN_ENOUT_SELECT = "TESTSYN_ENOUT_SELECT";
     static constexpr bmux_type_t TMODE = "TMODE";
+    static constexpr bmux_type_t TOP_CE0_SEL = "TOP_CE0_SEL";
+    static constexpr bmux_type_t TOP_CLK_INV = "TOP_CLK_INV";
     static constexpr bmux_type_t TOP_CLK_SEL = "TOP_CLK_SEL";
+    static constexpr bmux_type_t TOP_CORECLK_SEL = "TOP_CORECLK_SEL";
+    static constexpr bmux_type_t TOP_INCLK_SEL = "TOP_INCLK_SEL";
     static constexpr bmux_type_t TOP_W_INV = "TOP_W_INV";
     static constexpr bmux_type_t TOP_W_SEL = "TOP_W_SEL";
     static constexpr bmux_type_t TPKREG0 = "TPKREG0";

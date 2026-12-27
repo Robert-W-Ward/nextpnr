@@ -1,0 +1,6 @@
+set_location_assignment PIN_M9 -to ca
+set_location_assignment PIN_H13 -to cb
+set_location_assignment PIN_C1 -to sa
+set_location_assignment PIN_G1 -to sb
+set_location_assignment PIN_AA2 -to qa
+set_location_assignment PIN_AA1 -to qb
