@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tdp_compat
 
 
 def run(command, log, timeout=120):
@@ -13,21 +14,24 @@ def run(command, log, timeout=120):
         subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=timeout)
 
 
-def diagnostics(args, design, name, out):
+def diagnostics(args, design, name, out, mapping):
     for label, params, disconnect, message in (
         ('width10', {'CFG_DBITS':10,'CFG_ABITS':10}, None, 'byte enables require 512x20'),
         ('address', {'CFG_ABITS':8}, None, 'true dual-port requires'),
         ('mixed', {'CFG_MIXED_WIDTH':1}, None, 'cannot combine'),
-        ('mask-a', {}, 'A1BE', 'byte mode requires connected'),
-        ('mask-b', {}, 'B1BE', 'byte mode requires connected'),
+        ('mask-a', {}, 'LOGICAL_A_BE', 'byte mode requires connected'),
+        ('mask-b', {}, 'LOGICAL_B_BE', 'byte mode requires connected'),
         ('mask-wide', {}, None, 'masks must have exactly two bits'),
-        ('clock', {}, 'CLK1', 'both clocks'),
+        ('clock', {}, 'LOGICAL_A_CLK', 'both clocks'),
     ):
         bad=copy.deepcopy(design)
         cell=bad['modules']['top']['cells'][name]
         cell['parameters'].update({k:format(v,'032b') for k,v in params.items()})
+        if disconnect == 'LOGICAL_A_BE': disconnect = mapping['a_side']+'BE'
+        if disconnect == 'LOGICAL_B_BE': disconnect = mapping['b_side']+'BE'
+        if disconnect == 'LOGICAL_A_CLK': disconnect = mapping['a_clock_pin']
         if disconnect: cell['connections'][disconnect]=[]
-        if label == 'mask-wide': cell['connections']['A1BE'].append('1')
+        if label == 'mask-wide': cell['connections'][mapping['a_side']+'BE'].append('1')
         path=out/(label+'.json');path.write_text(json.dumps(bad))
         result=subprocess.run([str(args.nextpnr.resolve()),'--device','5CSEBA6U23I7',
              '--qsf',str(args.qsf.resolve()),'--json',str(path)],stdout=subprocess.PIPE,
@@ -82,8 +86,12 @@ def main():
         assert int(cell['parameters']['CFG_ABITS'],2)==(10 if physical==10 else 9)
         assert int(cell['parameters']['CFG_BYTE_ENABLE'],2)==1
         assert all(len(cell['connections'][side+'1BE'])==2 for side in 'AB')
+        mapping=tdp_compat.verify_tdp_mapping(design,test_name=label,same_clock=bool(same),
+                                             require_q=False,require_data=True,raw=bool(raw))
+        print(f"mapping: logical A->{mapping['a_side']} logical B->{mapping['b_side']} "
+              f"clock_b->{mapping['b_clock_pin']}",flush=True)
         if (width,same,raw)==(20,0,0):
-            diagnostics(a,design,name,case)
+            diagnostics(a,design,name,case,mapping)
             constant_masks(a,design,name,case)
         run([str(a.nextpnr.resolve()),'--device','5CSEBA6U23I7','--freq','50',
              '--qsf',str(a.qsf.resolve()),'--sdc',str(a.sdc.resolve()),'--json',str(case/'synth.json'),
@@ -97,15 +105,9 @@ def main():
         assert any(c['constraint']==50 for c in report['fmax'].values())
         if not same and not raw:
             assert report['fmax']['clock_b']['constraint']==25
-        if not same:
-            assert any(path['from'] == 'posedge clock_b' and path['max_delay'] == 40
-                       and any(arc['type'] == 'clk-to-q' and arc['from']['cell'] == name
-                               and arc['from']['port'].startswith('B1Q[') for arc in path['path'])
-                       for path in report['critical_paths']), 'missing B-port output clock timing'
-            assert any(path['to'] == 'posedge clock_b'
-                       and any(arc['type'] == 'setup' and arc['to']['cell'] == name
-                               and arc['to']['port'].startswith('B1') for arc in path['path'])
-                       for path in report['critical_paths']), 'missing B-port input clock timing'
+        tdp_compat.validate_tdp_timing(report,mapping,require_a=False)
+        negative=tdp_compat.run_negative_controls(design,mapping,report,require_a=False,raw=bool(raw))
+        print(f"Rejected {label} mutations: {negative}",flush=True)
         run([str(a.mistral_cv.resolve()),'decomp','5CSEBA6U23I7',str(case/'top.rbf'),str(case/'top.bt')],case/'decomp.log')
         routed=json.loads((case/'routed.json').read_text())['modules']['top']['cells'][name]
         assert routed['type']=='MISTRAL_M10K' and int(routed['parameters']['CFG_TDP'],2)==1

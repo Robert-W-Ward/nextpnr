@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tdp_compat
 
 
 def run(command, log, timeout=120):
@@ -13,17 +14,18 @@ def run(command, log, timeout=120):
         subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=timeout)
 
 
-def diagnostics(args, design, name, out):
+def diagnostics(args, design, name, out, mapping):
     for label, params, disconnect, message in (
         ('width40', {'CFG_DBITS':40}, None, 'true dual-port requires'),
         ('address', {'CFG_ABITS':8}, None, 'true dual-port requires'),
         ('mixed', {'CFG_MIXED_WIDTH':1}, None, 'mixed TDP requires explicit B geometry'),
         ('byte-enable', {'CFG_BYTE_ENABLE':1}, None, 'byte mode requires connected'),
-        ('clock', {}, 'CLK1', 'both clocks'),
+        ('clock', {}, 'LOGICAL_A_CLK', 'both clocks'),
     ):
         bad=copy.deepcopy(design)
         cell=bad['modules']['top']['cells'][name]
         cell['parameters'].update({k:format(v,'032b') for k,v in params.items()})
+        if disconnect == 'LOGICAL_A_CLK': disconnect = mapping['a_clock_pin']
         if disconnect: cell['connections'][disconnect]=[]
         path=out/(label+'.json');path.write_text(json.dumps(bad))
         result=subprocess.run([str(args.nextpnr.resolve()),'--device','5CSEBA6U23I7',
@@ -55,7 +57,11 @@ def main():
         physical=10 if width<=10 else 20
         assert int(cell['parameters']['CFG_DBITS'],2)==physical
         assert int(cell['parameters']['CFG_ABITS'],2)==(10 if physical==10 else 9)
-        if (width,same)==(20,0):diagnostics(a,design,name,case)
+        mapping=tdp_compat.verify_tdp_mapping(design,test_name=label,same_clock=bool(same),
+                                             require_q=True,require_data=True)
+        print(f"mapping: logical A->{mapping['a_side']} logical B->{mapping['b_side']} "
+              f"clock_b->{mapping['b_clock_pin']}",flush=True)
+        if (width,same)==(20,0):diagnostics(a,design,name,case,mapping)
         run([str(a.nextpnr.resolve()),'--device','5CSEBA6U23I7','--freq','50',
              '--qsf',str(a.qsf.resolve()),'--sdc',str(a.sdc.resolve()),'--json',str(case/'synth.json'),
              '--compress-rbf','--rbf',str(case/'top.rbf'),'--write',str(case/'routed.json'),
@@ -65,19 +71,9 @@ def main():
         assert report['utilization']['cyclonev_hps_interface_mpu_general_purpose']['used']==1
         assert report['utilization']['altera_pll']['used']==(0 if same else 1)
         assert report['fmax'] and all(c['achieved']>=c['constraint']==50 for c in report['fmax'].values())
-        if not same:
-            assert any(path['max_delay'] == 20
-                       and any(arc['type'] in ('clk-to-q', 'setup') and arc['from']['cell'] == name
-                               and arc['from']['port'].startswith('A1') for arc in path['path'])
-                       for path in report['critical_paths']), 'missing A-port register timing'
-            assert any(path['from'] == 'posedge clock_b' and path['max_delay'] == 40
-                       and any(arc['type'] == 'clk-to-q' and arc['from']['cell'] == name
-                               and arc['from']['port'].startswith('B1Q[') for arc in path['path'])
-                       for path in report['critical_paths']), 'missing B-port output clock timing'
-            assert any(path['to'] == 'posedge clock_b'
-                       and any(arc['type'] == 'setup' and arc['to']['cell'] == name
-                               and arc['to']['port'].startswith('B1') for arc in path['path'])
-                       for path in report['critical_paths']), 'missing B-port input clock timing'
+        tdp_compat.validate_tdp_timing(report,mapping,require_a=True)
+        negative=tdp_compat.run_negative_controls(design,mapping,report,require_a=True)
+        print(f"Rejected {label} mutations: {negative}",flush=True)
         run([str(a.mistral_cv.resolve()),'decomp','5CSEBA6U23I7',str(case/'top.rbf'),str(case/'top.bt')],case/'decomp.log')
         routed=json.loads((case/'routed.json').read_text())['modules']['top']['cells'][name]
         assert routed['type']=='MISTRAL_M10K' and int(routed['parameters']['CFG_TDP'],2)==1

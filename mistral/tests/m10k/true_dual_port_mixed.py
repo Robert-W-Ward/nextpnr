@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tdp_compat
 
 
 def run(command, log, timeout=120):
@@ -13,16 +14,16 @@ def run(command, log, timeout=120):
         subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=timeout)
 
 
-def diagnostics(args, design, name, out):
+def diagnostics(args, design, name, out, mapping):
     cases = (
         ('a-address', {'CFG_ABITS':8}, None, None, 'true dual-port requires'),
         ('b-width', {'CFG_RD_ABITS':8,'CFG_RD_DBITS':40}, None, None, 'true dual-port requires'),
         ('missing-b', {}, 'CFG_RD_DBITS', None, 'mixed TDP requires explicit B geometry'),
         ('flag', {'CFG_MIXED_WIDTH':0}, None, None, 'requires CFG_MIXED_WIDTH=1'),
         ('byte', {'CFG_BYTE_ENABLE':1}, None, None, 'cannot combine'),
-        ('clock', {}, None, 'CLK1', 'both clocks'),
-        ('enable', {}, None, 'A1EN', 'requires connected A1EN'),
-        ('write', {}, None, 'B1WE', 'requires connected B1WE'),
+        ('clock', {}, None, mapping['a_clock_pin'], 'both clocks'),
+        ('enable', {}, None, mapping['a_side']+'EN', f"requires connected {mapping['a_side']}EN"),
+        ('write', {}, None, mapping['b_side']+'WE', f"requires connected {mapping['b_side']}WE"),
     )
     for label,params,remove,disconnect,message in cases:
         bad=copy.deepcopy(design);cell=bad['modules']['top']['cells'][name]
@@ -66,8 +67,12 @@ def main():
         params={k:int(v,2) for k,v in cell['parameters'].items() if k!='INIT'}
         assert params['CFG_MIXED_WIDTH']==1
         gp=next(c for c in cells.values() if c['type']=='cyclonev_hps_interface_mpu_general_purpose')['connections']['gp_out']
+        mapping=tdp_compat.verify_tdp_mapping(design,test_name=label,same_clock=bool(same),
+                                             require_q=False,require_data=True,raw=bool(raw))
+        print(f"mapping: logical A->{mapping['a_side']} logical B->{mapping['b_side']} "
+              f"clock_b->{mapping['b_clock_pin']}",flush=True)
         # memory_libmap can exchange the two physical read/write ports.
-        physical_a_is_a=cell['connections']['A1EN']==[gp[28]]
+        physical_a_is_a=mapping['a_side']=='A1'
         assert cell['connections']['A1EN']==[gp[28 if physical_a_is_a else 29]]
         assert cell['connections']['B1EN']==[gp[29 if physical_a_is_a else 28]]
         da,db=(10*al,10*bl) if physical_a_is_a else (10*bl,10*al)
@@ -75,7 +80,7 @@ def main():
         assert (params['CFG_ABITS'],params['CFG_RD_ABITS'])==(10 if da==10 else 9,10 if db==10 else 9)
         assert (cell['connections']['CLK1']==cell['connections']['CLK2'])==bool(same)
         if raw:assert physical_a_is_a
-        if (unit,al,bl,same,raw)==(10,2,1,0,0):diagnostics(a,design,name,case)
+        if (unit,al,bl,same,raw)==(10,2,1,0,0):diagnostics(a,design,name,case,mapping)
         run([str(a.nextpnr.resolve()),'--device','5CSEBA6U23I7','--freq','50',
             '--qsf',str(a.qsf.resolve()),'--sdc',str(a.sdc.resolve()),'--json',str(case/'synth.json'),
             '--compress-rbf','--rbf',str(case/'top.rbf'),'--write',str(case/'routed.json'),
@@ -86,16 +91,9 @@ def main():
         assert report['utilization']['altera_pll']['used']==(0 if same else 1)
         assert report['fmax'] and all(c['achieved']>=c['constraint'] for c in report['fmax'].values())
         assert any(c['constraint']==50 for c in report['fmax'].values())
-        if not same:
-            bprefix='B1' if physical_a_is_a else 'A1'
-            assert any(path['from']=='posedge clock_b' and path['max_delay']==40
-                and any(arc['type']=='clk-to-q' and arc['from']['cell']==name
-                    and arc['from']['port'].startswith(bprefix+'Q[') for arc in path['path'])
-                for path in report['critical_paths']), 'missing logical B 25 MHz output timing'
-            assert any(path['to']=='posedge clock_b'
-                and any(arc['type']=='setup' and arc['to']['cell']==name
-                    and arc['to']['port'].startswith(bprefix) for arc in path['path'])
-                for path in report['critical_paths']), 'missing logical B input timing'
+        tdp_compat.validate_tdp_timing(report,mapping,require_a=False)
+        negative=tdp_compat.run_negative_controls(design,mapping,report,require_a=False,raw=bool(raw))
+        print(f"Rejected {label} mutations: {negative}",flush=True)
         run([str(a.mistral_cv.resolve()),'decomp','5CSEBA6U23I7',str(case/'top.rbf'),str(case/'top.bt')],case/'decomp.log')
         packed=json.loads((case/'routed.json').read_text())['modules']['top']['cells'][name]
         assert packed['type']=='MISTRAL_M10K' and int(packed['parameters']['CFG_TDP'],2)==1
