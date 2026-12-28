@@ -121,7 +121,10 @@ struct MistralPacker
             } else if (req_mux == PIN_0 || req_mux == PIN_1) {
                 // Pin is tied to a constant
                 // If there is a hard constant option; use it
-                if ((pin_style & int(req_mux)) == req_mux) {
+                // Disconnecting an FF enable bypasses the enable mux. Only
+                // ENA=1 can use that encoding; ENA=0 needs a routed zero.
+                bool route_zero = cell->type == id_MISTRAL_FF && port_name == id_ENA && req_mux == PIN_0;
+                if (!route_zero && (pin_style & int(req_mux)) == req_mux) {
                     cell->disconnectPort(port_name);
                     uarch->pin_states[cell->name][port_name] = req_mux;
                 } else {

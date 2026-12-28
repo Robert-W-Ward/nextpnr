@@ -319,7 +319,7 @@ struct MistralBitgen
             }
             // ACLR
             int aclr_idx = alm_data.aclr_idx[i / 2];
-            cv->bmux_b_set(block_type, pos, clr_sel[i / 2], alm, aclr_idx == 1);
+            cv->bmux_n_set(block_type, pos, clr_sel[i / 2], alm, aclr_idx);
             if (ffInfo(ff).ctrlset.aclr.inverted)
                 cv->bmux_b_set(block_type, pos, aclr_inv[aclr_idx], 0, true);
             // SCLR
@@ -369,14 +369,32 @@ struct MistralBitgen
         auto block_type = uarch->labs.at(lab).is_mlab ? CycloneV::MLAB : CycloneV::LAB;
 
         const std::array<CycloneV::bmux_type_t, 2> aclr_inp{CycloneV::ACLR0_SEL, CycloneV::ACLR1_SEL};
+        std::array<bool, 2> parked{true, false};
+        for (const auto &alm : lab_data.alms) {
+            for (int i = 0; i < 4; ++i) {
+                const CellInfo *ff = ctx->getBoundBelCell(alm.ff_bels[i]);
+                if (ff && !uarch->ff_info(ff).ctrlset.aclr.connected()) {
+                    int slot = alm.aclr_idx[i / 2];
+                    NPNR_ASSERT(!lab_data.aclr_used.at(slot));
+                    parked[slot] = true;
+                }
+            }
+        }
         for (int i = 0; i < 2; i++) {
-            // Quartus seems to set unused ACLRs to ACLR0
             if (lab_data.aclr_used[i])
                 cv->bmux_m_set(block_type, pos, aclr_inp[i], 0, (i == 1) ? CycloneV::DIN2 : CycloneV::DIN3);
-            else if (i == 0)
-                cv->bmux_m_set(block_type, pos, aclr_inp[i], 0, CycloneV::ACLR0);
+            else if (parked[i])
+                cv->bmux_m_set(block_type, pos, aclr_inp[i], 0, i ? "ACLR1" : CycloneV::ACLR0);
         }
+        constexpr std::array<CycloneV::bmux_type_t, 3> sel{"CLK0_SEL", "CLK1_SEL", "CLK2_SEL"};
         for (int i = 0; i < 3; i++) {
+            int lane = 0;
+            for (PipId pip : ctx->getPipsUphill(lab_data.clk_wires[i])) {
+                if (lane == 1 && ctx->getBoundPipNet(pip))
+                    cv->bmux_m_set(block_type, pos, sel[i], 0, "CLKB");
+                lane++;
+            }
+            NPNR_ASSERT(lane == 3);
             // Check for fabric->clock routing
             if (uarch->wires_connected(lab_data.fabric_clk, lab_data.clk_wires[i]))
                 cv->bmux_m_set(block_type, pos, CycloneV::CLKA_SEL, 0,

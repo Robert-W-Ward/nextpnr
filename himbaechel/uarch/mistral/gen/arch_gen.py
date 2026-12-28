@@ -260,11 +260,12 @@ def create_lab(cv, tt, ports, is_mlab=False):
     # Create common control set configuration. This is actually a subset of what's possible, but errs on the side of
     # caution due to incomplete documentation
 
-    # Clocks - hardcode to CLKA choices, as both CLKA and CLKB coming from general routing causes unexpected
-    # permutations
+    # Order consumed by lab.cc and bitstream.cc: global A, global B, fabric A.
+    # A second fabric source is not supported.
     for i in range(3):
         lab.clk_wires.append(add_wire(tt, f"CLK{i}", "LAB_CLK"))
         tt.create_pip(ports.get_port(block_type, -1, "CLKIN", 0), lab.clk_wires[i], "LAB")  # dedicated routing
+        tt.create_pip(ports.get_port(block_type, -1, "CLKIN", 1), lab.clk_wires[i], "LAB")
         tt.create_pip(ports.get_port(block_type, -1, "DATAIN", 0), lab.clk_wires[i], "LAB") # general routing
 
     # Enables - while it looks from the config like there are choices for these, it seems like EN0_SEL actually selects

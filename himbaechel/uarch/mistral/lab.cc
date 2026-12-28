@@ -73,9 +73,13 @@ void MistralImpl::create_labs()
         for (PipId pip : ctx->getPipsUphill(ctx->getBelPinWire(lab.alms[0].ff_bels[0], id_CLK)))
             lab.clk_wires.at(clk++) = ctx->getPipSrcWire(pip);
         NPNR_ASSERT(clk == lab.clk_wires.size());
-        // First source is dedicated routing, second is general routing
-        for (PipId pip : ctx->getPipsUphill(lab.clk_wires[0]))
+        // Refuse an old database rather than confusing DATAIN0 with CLKIN1.
+        int inputs = 0;
+        for (PipId pip : ctx->getPipsUphill(lab.clk_wires[0])) {
             lab.fabric_clk = ctx->getPipSrcWire(pip);
+            inputs++;
+        }
+        NPNR_ASSERT(inputs == 3);
     }
 }
 
@@ -85,10 +89,8 @@ ControlSig MistralImpl::get_ctrlsig(const CellInfo *cell, IdString port, bool ex
     ControlSig result;
     result.net = cell->getPort(port);
     if (result.net == nullptr && explicit_const) {
-        // For ENA, 1 (and 0) are explicit control set choices even though they aren't routed, as "no ENA" still
-        // consumes a clock+ENA pair
-        CellPinState st = PIN_1;
-        result.net = ctx->nets.at((st == PIN_1) ? ctx->id("$PACKER_VCC_NET") : ctx->id("$PACKER_GND_NET")).get();
+        // Bypassed ENA still consumes a clock+enable pair. ENA=0 is routed.
+        result.net = ctx->nets.at(ctx->id("$PACKER_VCC_NET")).get();
     }
     result.inverted = get_pin_state(cell, port) == PIN_INV;
     return result;
@@ -477,16 +479,25 @@ bool MistralImpl::check_mlab_groups(uint32_t lab) const
 namespace {
 struct LabCtrlSetWorker
 {
-    ControlSig clk{}, sload{}, sclr{};
-    std::array<ControlSig, 2> aclr{};
-    std::array<ControlSig, 3> ena{};
+    ControlSig sload{}, sclr{};
+    std::array<ControlSig, 2> clears{}, aclr_slots{};
+    std::array<ControlSig, 2> sources{};
+    // A physical line selects a clock edge and an enable together. Two
+    // clocks sharing an enable still require two separate lines.
+    using Pair = std::pair<ControlSig, ControlSig>;
+    std::array<Pair, 3> pairs{};
+    std::array<int, 3> line{0, 1, 2};
+    int count = 0;
 
-    std::array<ControlSig, 4> datain{};
+    static bool buffered(ControlSig sig)
+    {
+        auto *drv = sig.net ? sig.net->driver.cell : nullptr;
+        return drv && drv->type == id_MISTRAL_CLKBUF;
+    }
 
     bool run(const Context *ctx, const MistralImpl *uarch, uint32_t lab)
     {
-        // Strictly speaking the constraint is up to 2 unique CLK and 3 CLK+ENA pairs. For now we simplify this to 1 CLK
-        // and 3 ENA though.
+        bool open_clear = false;
         for (uint8_t alm = 0; alm < 10; alm++) {
             for (uint8_t i = 0; i < 4; i++) {
                 const CellInfo *ff = ctx->getBoundBelCell(uarch->labs.at(lab).alms.at(alm).ff_bels.at(i));
@@ -494,50 +505,66 @@ struct LabCtrlSetWorker
                     continue;
                 const auto &ctrlset = uarch->ff_info(ff).ctrlset;
 
-                if (!check_assign_sig(clk, ctrlset.clk))
+                auto source = ctrlset.clk;
+                if (buffered(source))
+                    source.inverted = false;
+                if (!check_assign_sig(sources, source))
                     return false;
                 if (!check_assign_sig(sload, ctrlset.sload))
                     return false;
                 if (!check_assign_sig(sclr, ctrlset.sclr))
                     return false;
-                if (!check_assign_sig(aclr, ctrlset.aclr))
+
+                open_clear |= !ctrlset.aclr.connected();
+                if (!check_assign_sig(clears, ctrlset.aclr))
                     return false;
-                if (!check_assign_sig(ena, ctrlset.ena))
-                    return false;
+                Pair pair{ctrlset.clk, ctrlset.ena};
+                if (std::find(pairs.begin(), pairs.begin() + count, pair) == pairs.begin() + count) {
+                    if (count == 3)
+                        return false;
+                    pairs[count++] = pair;
+                }
             }
         }
-        // Check for overuse of the shared, LAB-wide datain signals
-        // TODO: CLK only needs DATAIN[0] if it's not global
-        // if (clk.net != nullptr && !clk.net->is_global)
-        if (!check_assign_sig(datain[0], clk))
+        if (sources[1].net) {
+            if (!buffered(sources[0]) || !buffered(sources[1]))
+                return false;
+            // Make CLKA assignment independent of the lowest occupied ALM.
+            if (sources[1].net->driver.cell->name.str(ctx) < sources[0].net->driver.cell->name.str(ctx))
+                std::swap(sources[0], sources[1]);
+        }
+        if (open_clear && clears[1].connected())
             return false;
-        if (!check_assign_sig(datain[1], sload))
+        std::array<ControlSig, 4> datain{};
+        if (!buffered(sources[0]) && !check_assign_sig(datain[0], sources[0]))
+            return false;
+        // The placeholder for SCLR without SLOAD is disabled in bitgen.
+        if (sload.connected() && sload.net->name != ctx->id("$PACKER_GND_NET") && !check_assign_sig(datain[1], sload))
             return false;
         if (!check_assign_sig(datain[3], sclr))
             return false;
-        for (const auto &aclr_sig : aclr) {
-            // Check both possibilities that ACLR can map to
-            // TODO: ACLR could be global, too
-            if (check_assign_sig(datain[aclr_datain[0]], aclr_sig))
+        for (const auto &clear : clears) {
+            if (!clear.connected())
                 continue;
-            if (check_assign_sig(datain[aclr_datain[1]], aclr_sig))
-                continue;
-            // Failed to find any free ACLR-capable DATAIN
-            return false;
+            int slot = check_assign_sig(datain[aclr_datain[0]], clear) ? 0 : 1;
+            if (slot && !check_assign_sig(datain[aclr_datain[1]], clear))
+                return false;
+            aclr_slots[slot] = clear;
         }
-        for (const auto &ena_sig : ena) {
-            // Check all 3 possibilities that ACLR can map to
-            // TODO: ACLR could be global, too
-            if (check_assign_sig(datain[ena_datain[0]], ena_sig))
-                continue;
-            if (check_assign_sig(datain[ena_datain[1]], ena_sig))
-                continue;
-            if (check_assign_sig(datain[ena_datain[2]], ena_sig))
-                continue;
-            // Failed to find any free ENA-capable DATAIN
-            return false;
-        }
-        return true;
+        // Try all six pair allocations before declaring a DATAIN conflict.
+        do {
+            auto trial = datain;
+            int n = 0;
+            for (; n < count; ++n) {
+                const auto &ena = pairs[n].second;
+                if (ena.connected() && ena.net->name != ctx->id("$PACKER_VCC_NET") &&
+                    !check_assign_sig(trial[ena_datain[line[n]]], ena))
+                    break;
+            }
+            if (n == count)
+                return true;
+        } while (std::next_permutation(line.begin(), line.end()));
+        return false;
     }
 };
 }; // namespace
@@ -570,6 +597,17 @@ void MistralImpl::assign_control_sets(uint32_t lab)
     NPNR_ASSERT(legal);
     auto &lab_data = labs.at(lab);
 
+    // Existing single-source fabric, PLL and LUTRAM users retain their
+    // choice of CLKIN0 or DATAIN0; CLKIN1 requires an explicit reservation.
+    auto block_b = [&](WireId wire) {
+        auto &blocked = lab_data.blocked_pips;
+        blocked.resize(chip_tile_info(ctx->chip_info, wire.tile).pips.ssize(), false);
+        int n = 0;
+        for (PipId pip : ctx->getPipsUphill(wire))
+            if (n++ == 1)
+                blocked.at(pip.index) = true;
+        NPNR_ASSERT(n == 3);
+    };
     for (int j = 0; j < 2; j++) {
         lab_data.aclr_used[j] = false;
     }
@@ -585,6 +623,7 @@ void MistralImpl::assign_control_sets(uint32_t lab)
                 WireId wclk_wire = ctx->getBelPinWire(lut_bel, id_WCLK);
                 WireId we_wire = ctx->getBelPinWire(lut_bel, id_WE);
                 // Force use of CLK0/ENA0 for LUTRAMs. Might have to revisit if we ever support packing LUTRAMs and FFs
+                block_b(lab_data.clk_wires[0]);
                 reserve_route(lab, wclk_wire, 0);
                 reserve_route(lab, we_wire, 0);
             }
@@ -594,35 +633,30 @@ void MistralImpl::assign_control_sets(uint32_t lab)
             const CellInfo *ff = ctx->getBoundBelCell(ff_bel);
             if (ff == nullptr)
                 continue;
-            ControlSig ena_sig = ff_info(ff).ctrlset.ena;
+            const auto &cs = ff_info(ff).ctrlset;
             WireId clk_wire = ctx->getBelPinWire(ff_bel, id_CLK);
             WireId ena_wire = ctx->getBelPinWire(ff_bel, id_ENA);
-            for (int j = 0; j < 3; j++) {
-                if (ena_sig == worker.datain[ena_datain[j]]) {
-                    if (ctx->debug) {
-                        log_info("Assigned CLK/ENA set %d to FF %s (%s)\n", j, ctx->nameOf(ff), ctx->nameOfBel(ff_bel));
-                    }
-                    // TODO: lock clock according to ENA choice, too, when we support two clocks per ALM
-                    reserve_route(lab, clk_wire, 0);
-                    reserve_route(lab, ena_wire, j);
-                    alm_data.clk_ena_idx[i / 2] = j;
-                    break;
-                }
+            auto pair = std::find(worker.pairs.begin(), worker.pairs.end(), std::make_pair(cs.clk, cs.ena));
+            NPNR_ASSERT(pair != worker.pairs.end());
+            int line = worker.line[pair - worker.pairs.begin()];
+            if (worker.buffered(cs.clk)) {
+                int lane = cs.clk.net == worker.sources[0].net ? 0 : 1;
+                reserve_route(lab, lab_data.clk_wires[line], lane);
+            } else {
+                block_b(lab_data.clk_wires[line]);
             }
-            ControlSig aclr_sig = ff_info(ff).ctrlset.aclr;
+            reserve_route(lab, clk_wire, line);
+            reserve_route(lab, ena_wire, line);
+            alm_data.clk_ena_idx[i / 2] = line;
+
+            // Park an open ACLR on an unused selector, even if its DATAIN
+            // is occupied by another control (e.g. an enable).
+            int slot = worker.aclr_slots[0] == cs.aclr ? 0 : 1;
+            NPNR_ASSERT(worker.aclr_slots[slot] == cs.aclr);
             WireId aclr_wire = ctx->getBelPinWire(ff_bel, id_ACLR);
-            for (int j = 0; j < 2; j++) {
-                // TODO: could be global ACLR, too
-                if (aclr_sig == worker.datain[aclr_datain[j]]) {
-                    if (ctx->debug) {
-                        log_info("Assigned ACLR set %d to FF %s (%s)\n", i, ctx->nameOf(ff), ctx->nameOfBel(ff_bel));
-                    }
-                    reserve_route(lab, aclr_wire, j);
-                    lab_data.aclr_used[j] = (aclr_sig.net != nullptr);
-                    alm_data.aclr_idx[i / 2] = j;
-                    break;
-                }
-            }
+            reserve_route(lab, aclr_wire, slot);
+            lab_data.aclr_used[slot] = cs.aclr.connected();
+            alm_data.aclr_idx[i / 2] = slot;
         }
     }
 }
