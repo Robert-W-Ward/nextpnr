@@ -1913,7 +1913,10 @@ struct MistralPacker
             log_error("M10K '%s': true dual-port byte enables require 512x20 ports.\n", ctx->nameOf(ci));
         for (const auto &port : ci->ports) {
             const auto &name = port.first.str(ctx);
-            if ((name == "A1BE" || name == "B1BE" || name.find("A1BE[") == 0 || name.find("B1BE[") == 0) &&
+            // An empty JSON bus imports as a disconnected scalar. Let the
+            // byte-mode connection check below diagnose the missing mask.
+            if ((((name == "A1BE" || name == "B1BE") && port.second.net != nullptr) ||
+                 name.find("A1BE[") == 0 || name.find("B1BE[") == 0) &&
                 name != "A1BE[0]" && name != "A1BE[1]" && name != "B1BE[0]" && name != "B1BE[1]")
                 log_error("M10K '%s': true dual-port byte masks must have exactly two bits.\n", ctx->nameOf(ci));
         }
