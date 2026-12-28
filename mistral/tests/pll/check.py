@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from rbf_format import verify_rbf
+
 
 def run(command, log, success=True):
     with log.open("w") as stream:
@@ -55,7 +57,7 @@ def main():
     assert "i FPLL.000.014:NRESET0 1" in bt
     assert "s FPLL.000.073:PL_AUX_BG_POWERDOWN 1" in bt
     assert "PLL_FEEDBACK_ENABLE" not in bt
-    assert "o OPT_B ffffff40.2dffffff" in bt
+    verify_rbf((out / "top.rbf").read_bytes())
     # The general solver accepts every configuration Quartus implements
     # (mistral/tests/pll/solver.py); these remain unsupported and must fail.
     for name, parameter, value, expected in (

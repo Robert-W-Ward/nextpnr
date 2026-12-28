@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import subprocess
 
+from rbf_format import verify_rbf
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -44,7 +46,7 @@ def main():
     assert "s FPLL.000.014:FBCLK_MUX_2 1" in bt
     assert "s FPLL.000.073:PL_AUX_BG_POWERDOWN 1" in bt
     assert "s CMUXHG.000.035:INPUT_SEL.2 16" in bt
-    assert "o OPT_B ffffff40.2dffffff" in bt
+    verify_rbf((out / "top.rbf").read_bytes())
     print("PASS: diagnostic host checks", report["fmax"])
     print("RBF sha256", hashlib.sha256((out / "top.rbf").read_bytes()).hexdigest())
 

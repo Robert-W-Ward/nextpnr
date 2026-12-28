@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 
 from check import run
+from rbf_format import verify_rbf
 
 
 def decimal_mhz(text):
@@ -112,8 +113,9 @@ def main():
     for line in ("s CMUXHG.000.035:INPUT_SEL.2 16", "s CMUXHG.000.035:INPUT_SEL.3 15",
                  "s CMUXHG.000.035:TESTSYN_ENOUT_SELECT.2 PRE_SYNENB",
                  "s CMUXHG.000.035:TESTSYN_ENOUT_SELECT.3 PRE_SYNENB",
-                 "s FPLL.000.073:PL_AUX_BG_POWERDOWN 1", "o OPT_B ffffff40.2dffffff"):
+                 "s FPLL.000.073:PL_AUX_BG_POWERDOWN 1"):
         assert line in bt, line
+    verify_rbf((out / "top.rbf").read_bytes())
     routed = json.loads((out / "routed.json").read_text())["modules"]["top"]
     assert routed["cells"]["pll"]["connections"]["rst"], "driven reset was removed"
     assert "i FPLL.000.014:NRESET0 1" not in bt

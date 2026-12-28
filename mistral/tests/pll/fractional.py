@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 
 from check import run
+from rbf_format import verify_rbf
 
 
 # Complete non-default selected-FPLL settings from the Quartus 17.0.2 oracle.
@@ -123,7 +124,7 @@ def main():
     assert len(re.findall(r"^s FPLL.*:FPLL_ENABLE 1$", bt, re.M)) == 1
     assert "s FPLL.000.073:PL_AUX_BG_POWERDOWN 1" in bt
     assert "s CMUXHG.000.035:INPUT_SEL.2 16" in bt
-    assert "o OPT_B ffffff40.2dffffff" in bt
+    verify_rbf((out / "top.rbf").read_bytes())
     routed = json.loads((out / "routed.json").read_text())["modules"]["top"]
     assert routed["cells"]["pll"]["connections"]["rst"], "driven reset removed"
     assert "i FPLL.000.014:NRESET0 1" not in bt
