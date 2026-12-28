@@ -3,6 +3,7 @@
 import argparse
 import copy
 import gzip
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -52,6 +53,7 @@ def decode(rbf, name):
 def oracle(name):
     rbf = o / ("oracle-" + name + ".rbf")
     rbf.write_bytes(gzip.open(f / "oracle" / (name + ".rbf.gz")).read())
+    assert hashlib.sha256(rbf.read_bytes()).hexdigest() == mapping[name + "_oracle"]["rbf_sha256"]
     return decode(rbf, "oracle-" + name)
 
 
@@ -86,7 +88,16 @@ assert "no characterized interface timing" in log
 assert "Trimming port 'altera_reserved_tdo'" in log, log[-2000:]
 ours = decode(o / "atoms.rbf", "atoms")
 quartus = oracle("atoms")
-assert ctrl_ports(quartus) == mapping["atoms_oracle"]["ctrl_ports"]
+# The original 7ed06e21 decoder omitted default-sensitive TCLK links.
+# 6202842 and 6941e25 restore the final hops of the three mapped clocks.
+clock_routes = (
+    "r TCLK.000.002.0000 CTRL.000.002:CLOCK_CHIPID",
+    "r TCLK.000.001.0000 CTRL.000.002:CLOCK_OPREG",
+    "r TCLK.000.002.0004 CTRL.000.002:CLOCK_CRC",
+)
+assert ctrl_ports(quartus) == sorted(mapping["atoms_oracle"]["ctrl_ports"] + ctrl_ports(clock_routes))
+for route in clock_routes:
+    assert route in quartus and route in ours, route
 assert ctrl_ports(ours) == ctrl_ports(quartus), (ctrl_ports(ours), ctrl_ports(quartus))
 for route in mapping["atoms_oracle"]["global_clock_routes"]:
     assert route in ours, route

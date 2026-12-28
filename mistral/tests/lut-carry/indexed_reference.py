@@ -1,4 +1,4 @@
-"""Exact SX50F decodes after the 6202842/6941e25 route-index fixes."""
+"""Exact SX120F decodes after the 6202842/6941e25 route-index fixes."""
 import collections
 import gzip
 import subprocess
