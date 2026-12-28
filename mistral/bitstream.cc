@@ -101,11 +101,13 @@ struct MistralBitgen
 
     void options()
     {
-        if (!ctx->setting<bool>("compress_rbf", false)) {
+        const bool compressed = ctx->setting<bool>("compress_rbf", false);
+        if (!compressed)
             cv->opt_b_set(CycloneV::COMPRESSION_DIS, true);
-            cv->opt_r_set(CycloneV::OPT_B, 0xffffff40adffffffULL);
-        } else
-            cv->opt_r_set(CycloneV::OPT_B, 0xffffff402dffffffULL);
+        // Older Mistral exposes a raw OPT_B. Newer rbf_save derives the
+        // overlapping ORAM length bits from the actual encoded stream.
+        if (auto legacy = cv->bmux_type_lookup("OPT_B"))
+            cv->opt_r_set(legacy, compressed ? 0xffffff402dffffffULL : 0xffffff40adffffffULL);
     }
 
     void write_routing()

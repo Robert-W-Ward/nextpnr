@@ -495,19 +495,24 @@ void Arch::write_control_bitstream()
         NPNR_ASSERT(cyclonev->opt_r_set(CycloneV::JTAG_ID, code));
     }
 
-    // Mistral's names for option bits 6.2 and 6.3 do not match their Quartus
-    // meaning: 6.3 follows ENABLE_INIT_DONE_OUTPUT and 6.2 follows
-    // RELEASE_CLEARS_BEFORE_TRI_STATES. All of these bits are active low.
+    // Older tables named 6.2 and 6.3 differently. Both are active low.
+    auto set_active_low = [&](const char *name, const char *legacy) {
+        auto field = cyclonev->bmux_type_lookup(name);
+        if (!field)
+            field = cyclonev->bmux_type_lookup(legacy);
+        if (!field || !cyclonev->opt_b_set(field, false))
+            log_error("Missing Mistral option %s.\n", name);
+    };
     if (control_option("ENABLE_DEVICE_WIDE_RESET") == "ON")
         NPNR_ASSERT(cyclonev->opt_b_set(CycloneV::DEVICE_WIDE_RESET_EN, false));
     if (control_option("ENABLE_DEVICE_WIDE_OE") == "ON")
         NPNR_ASSERT(cyclonev->opt_b_set(CycloneV::ALLOW_DEVICE_WIDE_OUTPUT_ENABLE_DIS, false));
     if (control_option("ENABLE_INIT_DONE_OUTPUT") == "ON")
-        NPNR_ASSERT(cyclonev->opt_b_set(CycloneV::RELEASE_CLEARS_BEFORE_TRISTATES_DIS, false));
+        set_active_low("USE_INIT_DONE", "RELEASE_CLEARS_BEFORE_TRISTATES_DIS");
     if (control_option("ENABLE_NCEO_OUTPUT") == "ON")
         NPNR_ASSERT(cyclonev->opt_b_set(CycloneV::NCEO_DIS, false));
     if (control_option("RELEASE_CLEARS_BEFORE_TRI_STATES") == "ON")
-        NPNR_ASSERT(cyclonev->opt_b_set(CycloneV::CVP_CONF_DONE_EN, false));
+        set_active_low("RELEASE_CLEAR_BEFORE_TRISTATES", "CVP_CONF_DONE_EN");
     if (control_option("AUTO_RESTART_CONFIGURATION") == "OFF")
         NPNR_ASSERT(cyclonev->opt_b_set(CycloneV::RETRY_CONFIG_ON_ERROR_EN, false));
     if (control_option("ENABLE_OCT_DONE") == "ON")

@@ -228,9 +228,15 @@ if (BUILD_TESTS)
         ${MISTRAL_ROOT}/libmistral ${CMAKE_CURRENT_BINARY_DIR}/tools
         ${CMAKE_CURRENT_BINARY_DIR}/libmistral ${LIBLZMA_INCLUDE_DIRS})
     target_link_libraries(nextpnr-${family}-lut-carry-decode PRIVATE mistral ${LIBLZMA_LIBRARIES})
+    file(STRINGS "${MISTRAL_ROOT}/data/opt-mux.txt" MISTRAL_LEGACY_OPT_B REGEX "^g +opt_b +")
+    if (MISTRAL_LEGACY_OPT_B)
+        set(CARRY_FORMAT raw)
+    else()
+        set(CARRY_FORMAT derived)
+    endif()
     add_test(NAME nextpnr-${family}-lut-carry-reference
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/lut-carry/reference.py
-                --decoder $<TARGET_FILE:nextpnr-${family}-lut-carry-decode>)
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/lut-carry/indexed_reference.py
+                $<TARGET_FILE:nextpnr-${family}-lut-carry-decode> ${CARRY_FORMAT})
     add_test(NAME nextpnr-${family}-lut-carry-parser
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/lut-carry/test_reference.py)
     add_test(NAME nextpnr-${family}-lut-core-reference
