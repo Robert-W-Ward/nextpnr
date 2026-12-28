@@ -16,6 +16,17 @@ ON = """TRUE_DUAL_PORT TOP_CLK_SEL BOT_CLK_SEL BOT_1_CORECLK_SEL
         BOT_1_INCLK_SEL BOT_1_OUTCLK_SEL A_DATA_FLOW_THRU B_DATA_FLOW_THRU"""
 OFF = """TOP_W_INV BOT_W_INV TOP_W_SEL BOT_W_SEL TOP_CLK_INV BOT_CLK_INV
          TOP_CE0_INV BOT_CE0_INV BOT_CE0_SEL"""
+NEUTRAL = (("A1BE", 2), ("B1BE", 2), ("ACLR0", 1), ("ACLR1", 1))
+
+
+def add_neutral_controls(design):
+    for cell in design["modules"]["top"]["cells"].values():
+        if cell["type"] != "MISTRAL_M10K_TDP":
+            continue
+        dirs = cell.setdefault("port_directions", {})
+        for name, width in NEUTRAL:
+            dirs[name] = "input"
+            cell["connections"][name] = ["0"] * width
 
 
 def run(directory, label, command, error=None):
@@ -38,6 +49,7 @@ def negatives(directory, pnr, design):
         ("CFG_BYTE_ENABLE", "1", "unsupported true dual-port parameter CFG_BYTE_ENABLE"),
         ("CFG_MIXED_WIDTH", "1", "unsupported true dual-port parameter CFG_MIXED_WIDTH"),
         ("CFG_OUT_REG_A", "1", "unsupported true dual-port parameter CFG_OUT_REG_A"),
+        ("CFG_ASYNC_READ", "1", "unsupported true dual-port parameter CFG_ASYNC_READ"),
         ("CLK2_INV", "1", "unsupported true dual-port parameter CLK2_INV"),
         ("CFG_RDW_MODE_A", "OLD_DATA", "CFG_RDW_MODE_A=NEW_DATA_NO_NBE_READ"),
         ("CFG_RDW_MODE_B", "NEW_DATA_WITH_NBE_READ", "CFG_RDW_MODE_B=NEW_DATA_NO_NBE_READ"),
@@ -54,6 +66,30 @@ def negatives(directory, pnr, design):
         label = "bad-" + key
         (directory / (label + ".json")).write_text(json.dumps(bad))
         run(directory, label, pnr + ["--pack-only", "--json", label + ".json"], error)
+
+    dynamic = design["modules"]["top"]["cells"]["bank[0].ram"]["connections"]["A1WE"][0]
+    for name, width in NEUTRAL:
+        for lane in range(width):
+            port = f"{name}[{lane}]" if width > 1 else name
+            for kind, value in (("active", "1"), ("dynamic", dynamic)):
+                bad = copy.deepcopy(design)
+                bad["modules"]["top"]["cells"]["bank[0].ram"]["connections"][name][lane] = value
+                label = f"bad-{name}-{lane}-{kind}"
+                (directory / (label + ".json")).write_text(json.dumps(bad))
+                run(directory, label, pnr + ["--pack-only", "--json", label + ".json"],
+                    f"unsupported true dual-port pin {port}")
+    bad = copy.deepcopy(design)
+    bad["modules"]["top"]["cells"]["bank[0].ram"]["connections"]["A1BE"][0] = "x"
+    (directory / "bad-A1BE-x.json").write_text(json.dumps(bad))
+    run(directory, "bad-A1BE-x", pnr + ["--pack-only", "--json", "bad-A1BE-x.json"],
+        "unsupported true dual-port pin A1BE[0]")
+    bad = copy.deepcopy(design)
+    cell = bad["modules"]["top"]["cells"]["bank[0].ram"]
+    cell["port_directions"]["ADDRSTALLA"] = "input"
+    cell["connections"]["ADDRSTALLA"] = [dynamic]
+    (directory / "bad-ADDRSTALLA.json").write_text(json.dumps(bad))
+    run(directory, "bad-ADDRSTALLA", pnr + ["--pack-only", "--json", "bad-ADDRSTALLA.json"],
+        "unsupported true dual-port pin ADDRSTALLA")
 
 
 def check_settings(decoded, site, init, always_on):
@@ -190,13 +226,14 @@ def main():
                   'select -assert-count 2 t:MISTRAL_M10K_TDP; write_json top.json')
         run(directory, "synth", [args.yosys.resolve(), "-p", script])
         design = json.loads((directory / "top.json").read_text())
+        add_neutral_controls(design)
         if not always_on:
             for cell in design["modules"]["top"]["cells"].values():
                 if cell["type"] == "MISTRAL_M10K_TDP":
                     cell["parameters"].update(CFG_RDW_MODE_A="NEW_DATA_NO_NBE_READ",
                                               CFG_RDW_MODE_B="NEW_DATA_NO_NBE_READ",
                                               CFG_RDW_MODE_MIXED="DONT_CARE")
-            (directory / "top.json").write_text(json.dumps(design))
+        (directory / "top.json").write_text(json.dumps(design))
         run(directory, "route", pnr + ["--json", "top.json", "--write", "routed.json",
                                        "--report", "report.json", "--detailed-timing-report", "-o", "bt=top.bt"])
         run(directory, "compile", [cv, "comp", "top.bt", "top.rbf"])

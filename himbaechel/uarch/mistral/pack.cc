@@ -455,9 +455,31 @@ struct MistralPacker
                 ci->cell_bel_pins[q] = {ctx->idf("DATA%cOUT[%d]", side, bit)};
             }
         }
-        for (auto &port : ci->ports)
-            if (!ci->cell_bel_pins.count(port.first))
+        auto optional_low = [&](IdString port) -> const char * {
+            for (char side : {'A', 'B'})
+                for (int bit = 0; bit < 2; bit++)
+                    if (port == ctx->idf("%c1BE[%d]", side, bit))
+                        return "byte enable";
+            if (port.in(ctx->id("ACLR0"), ctx->id("ACLR1")))
+                return "ACLR";
+            return nullptr;
+        };
+        for (auto &port : ci->ports) {
+            if (ci->cell_bel_pins.count(port.first))
+                continue;
+            // Byte enables and asynchronous clears are not configurable here.
+            // Yosys ties the unused TDP primitive pins to constant zero; accept
+            // only that proven neutral level (no masks or active/dynamic controls).
+            const char *what = optional_low(port.first);
+            if (!what)
                 log_error("M10K '%s': unsupported true dual-port pin %s.\n", ctx->nameOf(ci), ctx->nameOf(port.first));
+            if (port.second.type != PORT_IN)
+                log_error("M10K '%s': expected input %s.\n", ctx->nameOf(ci), ctx->nameOf(port.first));
+            if (ci->getPort(port.first) != gnd_net)
+                log_error("M10K '%s': unsupported true dual-port pin %s (%s must be tied low).\n", ctx->nameOf(ci),
+                          ctx->nameOf(port.first), what);
+            ci->disconnectPort(port.first);
+        }
         // Quartus bypasses both clock enables for continuously active
         // ports. Keep the explicit routes if either enable is dynamic.
         if (ci->getPort(id_A1EN) == vcc_net && ci->getPort(id_B1EN) == vcc_net) {

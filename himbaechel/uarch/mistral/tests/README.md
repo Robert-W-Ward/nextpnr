@@ -14,6 +14,11 @@ including held addresses. The only accepted explicit `CFG_RDW_MODE_A` and
 `CFG_RDW_MODE_B` strings are `NEW_DATA_NO_NBE_READ`; `CFG_RDW_MODE_MIXED`
 must be `DONT_CARE`. These three parameters are optional.
 
+The Yosys primitive's unused byte-enable and clear pins (`A1BE`, `B1BE`,
+`ACLR0`, `ACLR1`) may be present only when proven tied to constant zero; the
+packer disconnects them. Active, nonconstant, or unknown pins and byte-mask
+parameters are rejected.
+
 The equal-width wiring, clock selectors and write-through configuration
 follow [DeanoC/nextpnr 219c260e](https://github.com/DeanoC/nextpnr/tree/219c260ed3e98e5788cb31e943822915bfe0496f/mistral/tests/m10k).
 When both enables are tied high, bypass them as in a Quartus 25.1 e50f
