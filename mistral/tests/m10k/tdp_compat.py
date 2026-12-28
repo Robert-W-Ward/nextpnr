@@ -65,8 +65,15 @@ def _require_logical_vector(design, connections, side, logical_name, port_suffix
     if subset:
         # Padding may introduce extra output wires. Preserve order and
         # multiplicity, including repeated data bits in the wide fixtures.
-        ordered = [b for b in bits if isinstance(b, int)
-                   and (port_suffix == "DATA" or b in logical_set)]
+        # Upstream may mark an optimized-away *alias* bit x while the
+        # physical RAM pin still has a live driver. Check every known lane.
+        ordered = [b for b in bits if b in logical_set]
+        if len(bits) == len(logical):
+            for i, bit in enumerate(logical):
+                if bit != "x" and bits[i] != bit:
+                    _fail(f"{logical_name}[{i}] on wrong lane")
+                if bit == "x" and port_suffix == "DATA" and bits[i] in ("x","z"):
+                    _fail(f"{logical_name}[{i}] has no physical driver")
         if ordered != logical_int:
             _fail(f"logical {logical_name} is not connected to physical {side}{port_suffix}")
         if logical_set & {b for b in other if isinstance(b, int)}:
