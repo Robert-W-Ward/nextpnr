@@ -1911,13 +1911,13 @@ struct MistralPacker
             log_error("M10K '%s': unequal TDP B geometry requires CFG_MIXED_WIDTH=1.\n", ctx->nameOf(ci));
         if (byte_enable && dbits != 20)
             log_error("M10K '%s': true dual-port byte enables require 512x20 ports.\n", ctx->nameOf(ci));
+        for (const auto &port : ci->ports) {
+            const auto &name = port.first.str(ctx);
+            if ((name == "A1BE" || name == "B1BE" || name.find("A1BE[") == 0 || name.find("B1BE[") == 0) &&
+                name != "A1BE[0]" && name != "A1BE[1]" && name != "B1BE[0]" && name != "B1BE[1]")
+                log_error("M10K '%s': true dual-port byte masks must have exactly two bits.\n", ctx->nameOf(ci));
+        }
         if (byte_enable) {
-            for (const auto &port : ci->ports) {
-                const auto &name = port.first.str(ctx);
-                if ((name.find("A1BE[") == 0 || name.find("B1BE[") == 0) &&
-                    name != "A1BE[0]" && name != "A1BE[1]" && name != "B1BE[0]" && name != "B1BE[1]")
-                    log_error("M10K '%s': true dual-port byte masks must have exactly two bits.\n", ctx->nameOf(ci));
-            }
             for (char side : {'A', 'B'}) {
                 for (int bit = 0; bit < 2; bit++) {
                     IdString port = ctx->idf("%c1BE[%d]", side, bit);
@@ -1925,6 +1925,23 @@ struct MistralPacker
                         log_error("M10K '%s': true dual-port byte mode requires connected %s.\n",
                                   ctx->nameOf(ci), ctx->nameOf(port));
                     ci->pin_data[port].bel_pins = {ctx->idf("BYTEENABLE%c[%d]", side, bit)};
+                }
+            }
+        } else {
+            // Whole-word TDP has no routed BYTEENABLE pins. Fold only
+            // tie-offs canonicalized by process_inv_constants; leaving the
+            // nets connected would give timing analysis an unmapped sink.
+            for (char side : {'A', 'B'}) {
+                for (int bit = 0; bit < 2; bit++) {
+                    IdString port = ctx->idf("%c1BE[%d]", side, bit);
+                    NetInfo *net = ci->getPort(port);
+                    if (net == nullptr)
+                        continue;
+                    if (net != gnd_net && net != vcc_net)
+                        log_error("M10K '%s': %s requires CFG_BYTE_ENABLE=1.\n", ctx->nameOf(ci),
+                                  ctx->nameOf(port));
+                    ci->disconnectPort(port);
+                    ci->pin_data[port].state = net == vcc_net ? PIN_1 : PIN_0;
                 }
             }
         }

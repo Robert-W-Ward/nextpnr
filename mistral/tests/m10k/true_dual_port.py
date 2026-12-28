@@ -19,21 +19,27 @@ def diagnostics(args, design, name, out, mapping):
         ('width40', {'CFG_DBITS':40}, None, 'true dual-port requires'),
         ('address', {'CFG_ABITS':8}, None, 'true dual-port requires'),
         ('mixed', {'CFG_MIXED_WIDTH':1}, None, 'mixed TDP requires explicit B geometry'),
-        ('byte-enable', {'CFG_BYTE_ENABLE':1}, None, 'byte mode requires connected'),
+        # Modern whole-word netlists include grounded masks. Explicitly
+        # remove a mask to test the missing-connection diagnostic.
+        ('byte-enable', {'CFG_BYTE_ENABLE':1}, 'A1BE', 'byte mode requires connected'),
+        ('live-mask', {}, None, 'requires CFG_BYTE_ENABLE=1'),
         ('clock', {}, 'LOGICAL_A_CLK', 'both clocks'),
     ):
         bad=copy.deepcopy(design)
         cell=bad['modules']['top']['cells'][name]
         cell['parameters'].update({k:format(v,'032b') for k,v in params.items()})
         if disconnect == 'LOGICAL_A_CLK': disconnect = mapping['a_clock_pin']
-        if disconnect: cell['connections'][disconnect]=[]
+        if disconnect: cell['connections'].pop(disconnect, None)
+        if label == 'live-mask':
+            cell['port_directions']['A1BE']='input'
+            cell['connections']['A1BE']=[cell['connections']['A1WE'][0], '0']
         path=out/(label+'.json');path.write_text(json.dumps(bad))
         result=subprocess.run([str(args.nextpnr.resolve()),'--device','5CSEBA6U23I7',
              '--qsf',str(args.qsf.resolve()),'--json',str(path)],stdout=subprocess.PIPE,
              stderr=subprocess.STDOUT,text=True,timeout=120)
         (out/(label+'.log')).write_text(result.stdout)
         assert result.returncode and message in result.stdout,(label,result.stdout[-2000:])
-    print('PASS: five invalid TDP configurations rejected',flush=True)
+    print('PASS: six invalid TDP configurations rejected',flush=True)
 
 
 def main():
