@@ -51,9 +51,10 @@ that are not present in this lab. The driver generates deterministic local
 synthetic replacements in `<output>/fixtures/` using the provided `--yosys`:
 
 * `synthetic-mul9.v/json` — one unsigned 8-bit multiply zero-extended into a
-  9-bit `MISTRAL_MUL9X9` (`A[8]=B[8]=0`), registered operands/result, one
+  signed 9-bit `MISTRAL_MUL9X9` (`A[8]=B[8]=0`), registered operands/result, one
   `cyclonev_hps_interface_mpu_general_purpose`, one `FPGA_CLK1_50` port. This
-  preserves the `060` fixture properties the original `mul9x9.py` and
+  explicitly selects signed mode for `060`; the multilane test switches to
+  unsigned mode. This preserves the fixture properties the original `mul9x9.py` and
   `mul9x9_multilane.py` assert (including the lane DATA_INV masks).
 * `synthetic-mul27.v/json` — one unsigned 27x27 `MISTRAL_MUL27X27` with the
   same clock/HPS/register shape. The pinned Yosys primitive has no

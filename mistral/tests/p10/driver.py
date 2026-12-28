@@ -53,11 +53,16 @@ module top(input wire FPGA_CLK1_50);
     reg [31:0] ctr;
     reg [7:0] ra, rb;
     reg [17:0] y;
+    // The single-lane 060 oracle expects signed mode with zero sign bits.
+    // The multilane test explicitly selects unsigned mode before packing.
+    wire [17:0] product;
+    MISTRAL_MUL9X9 #(.A_SIGNED(1), .B_SIGNED(1)) dsp(
+        .A({1'b0, ra}), .B({1'b0, rb}), .Y(product));
     always @(posedge FPGA_CLK1_50) begin
         ctr <= ctr + 1;
         ra <= gp_out[7:0] ^ ctr[7:0];
         rb <= gp_out[15:8] ^ ctr[15:8];
-        y <= {1'b0, ra} * {1'b0, rb};
+        y <= product;
     end
     assign gp_in = {14'h0, y} ^ {16'hD060, ctr[15:0]};
     cyclonev_hps_interface_mpu_general_purpose hps_gp(.gp_in(gp_in), .gp_out(gp_out));
@@ -220,6 +225,7 @@ def prepare_fixtures(ys, out_dir):
     muls = [c for c in cells.values() if c["type"] == "MISTRAL_MUL9X9"]
     assert len(muls) == 1, [c["type"] for c in cells.values()]
     mul = muls[0]
+    assert all(int(mul["parameters"][k], 2) == 1 for k in ("A_SIGNED", "B_SIGNED"))
     assert mul["connections"]["A"][8] == "0" and mul["connections"]["B"][8] == "0"
     assert all(isinstance(b, int) for b in mul["connections"]["A"][:8])
     assert all(isinstance(b, int) for b in mul["connections"]["B"][:8])
