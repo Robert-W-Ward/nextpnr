@@ -63,7 +63,11 @@ def _require_logical_vector(design, connections, side, logical_name, port_suffix
     logical_int = [b for b in logical if isinstance(b, int)]
     logical_set = set(logical_int)
     if subset:
-        if not logical_set <= {b for b in bits if isinstance(b, int)}:
+        # Padding may introduce extra output wires. Preserve order and
+        # multiplicity, including repeated data bits in the wide fixtures.
+        ordered = [b for b in bits if isinstance(b, int)
+                   and (port_suffix == "DATA" or b in logical_set)]
+        if ordered != logical_int:
             _fail(f"logical {logical_name} is not connected to physical {side}{port_suffix}")
         if logical_set & {b for b in other if isinstance(b, int)}:
             _fail(f"logical {logical_name} overlaps the opposite physical {opposite}{port_suffix}")
@@ -131,11 +135,19 @@ def verify_tdp_mapping(design, *, test_name, same_clock=False,
         if connections.get(a_clock_pin) != clock_b:
             _fail(f"{test_name}: SAME_CLOCK logical clocks are not the same net")
     else:
-        if connections.get(a_clock_pin) == clock_b:
-            _fail(f"{test_name}: logical A and B clocks are the same net")
-        if not connections.get(a_clock_pin):
-            _fail(f"{test_name}: logical A clock is not connected")
-        # Reject a physical clock swap without matching data/address assignment.
+        # The A domain must trace back to the actual 50 MHz input, not
+        # merely a named net distinct from clock_b.
+        top = _top(design)
+        pad = top["ports"]["FPGA_CLK1_50"]["bits"]
+        def through(kind, src, dst, signal):
+            matches = [c["connections"][dst] for c in top["cells"].values()
+                       if c["type"] == kind and c["connections"][src] == signal]
+            if len(matches) != 1:
+                _fail(f"{test_name}: expected a unique {kind} on the input clock")
+            return matches[0]
+        ib = through("MISTRAL_IB", "PAD", "O", pad)
+        if connections.get(a_clock_pin) != through("MISTRAL_CLKBUF", "A", "Q", ib):
+            _fail(f"{test_name}: logical A clock does not come from the 50 MHz buffer")
         if connections.get(b_clock_pin) == connections.get(a_clock_pin):
             _fail(f"{test_name}: both physical clock pins use the same net")
 
@@ -297,6 +309,22 @@ def run_negative_controls(design, mapping, report, *, require_a, raw=False):
                    same_clock=mapping["same_clock"], require_q=False,
                    require_data=True, raw=raw)
     labels.append("partial swap")
+
+    bad = copy.deepcopy(design)
+    pins = bad["modules"]["top"]["cells"][mapping["cell"]]["connections"]
+    data = pins[mapping["a_side"] + "DATA"]
+    i = next(i for i, bit in enumerate(data) if isinstance(bit, int) and bit != data[0])
+    data[0], data[i] = data[i], data[0]
+    _expect_reject("lane swap", verify_tdp_mapping, bad, test_name=test_name,
+                   same_clock=mapping["same_clock"], raw=raw)
+    labels.append("lane swap")
+
+    pins[mapping["a_side"] + "DATA"] = list(
+        _top(design)["cells"][mapping["cell"]]["connections"][mapping["a_side"] + "DATA"])
+    pins[mapping["a_clock_pin"]] = _net(bad, "data_a")[:1]
+    _expect_reject("unrelated A clock", verify_tdp_mapping, bad, test_name=test_name,
+                   same_clock=mapping["same_clock"], raw=raw)
+    labels.append("unrelated A clock")
 
     if not mapping["same_clock"] and report:
         cell_name = mapping["cell"]
