@@ -549,8 +549,8 @@ bool MistralImpl::check_mlab_groups(uint32_t lab) const
 namespace {
 struct LabCtrlSetWorker
 {
-    ControlSig sload{}, sclr{};
-    std::array<ControlSig, 2> clears{}, aclr_slots{};
+    ControlSig sload{}, sclr{}, aclr{};
+    std::array<ControlSig, 2> aclr_slots{};
     std::array<ControlSig, 2> sources{};
     // A physical line selects a clock edge and an enable together. Two
     // clocks sharing an enable still require two separate lines.
@@ -562,12 +562,11 @@ struct LabCtrlSetWorker
     static bool buffered(ControlSig sig)
     {
         auto *drv = sig.net ? sig.net->driver.cell : nullptr;
-        return drv && drv->type == id_MISTRAL_CLKBUF;
+        return drv && drv->type.in(id_MISTRAL_CLKBUF, id_MISTRAL_PLLBUF);
     }
 
     bool run(const Context *ctx, const MistralImpl *uarch, uint32_t lab)
     {
-        bool open_clear = false;
         for (uint8_t alm = 0; alm < 10; alm++) {
             for (uint8_t i = 0; i < 4; i++) {
                 const CellInfo *ff = ctx->getBoundBelCell(uarch->labs.at(lab).alms.at(alm).ff_bels.at(i));
@@ -585,8 +584,10 @@ struct LabCtrlSetWorker
                 if (!check_assign_sig(sclr, ctrlset.sclr))
                     return false;
 
-                open_clear |= !ctrlset.aclr.connected();
-                if (!check_assign_sig(clears, ctrlset.aclr))
+                // Upstream #2051 allows one active ACLR per LAB. G9 also
+                // parks unconnected clear inputs on the other selector, so
+                // open clears do not consume the active ACLR slot.
+                if (!check_assign_sig(aclr, ctrlset.aclr))
                     return false;
                 Pair pair{ctrlset.clk, ctrlset.ena};
                 if (std::find(pairs.begin(), pairs.begin() + count, pair) == pairs.begin() + count) {
@@ -603,8 +604,6 @@ struct LabCtrlSetWorker
             if (sources[1].net->driver.cell->name.str(ctx) < sources[0].net->driver.cell->name.str(ctx))
                 std::swap(sources[0], sources[1]);
         }
-        if (open_clear && clears[1].connected())
-            return false;
         std::array<ControlSig, 4> datain{};
         if (!buffered(sources[0]) && !check_assign_sig(datain[0], sources[0]))
             return false;
@@ -613,13 +612,11 @@ struct LabCtrlSetWorker
             return false;
         if (!check_assign_sig(datain[3], sclr))
             return false;
-        for (const auto &clear : clears) {
-            if (!clear.connected())
-                continue;
-            int slot = check_assign_sig(datain[aclr_datain[0]], clear) ? 0 : 1;
-            if (slot && !check_assign_sig(datain[aclr_datain[1]], clear))
+        if (aclr.connected()) {
+            int slot = check_assign_sig(datain[aclr_datain[0]], aclr) ? 0 : 1;
+            if (slot && !check_assign_sig(datain[aclr_datain[1]], aclr))
                 return false;
-            aclr_slots[slot] = clear;
+            aclr_slots[slot] = aclr;
         }
         // Try all six pair allocations before declaring a DATAIN conflict.
         do {

@@ -299,6 +299,7 @@ struct MistralImpl : HimbaechelAPI
     FFControlSet get_ctrlset(const CellInfo *cell);
 
     bool lab_ff4 = false;                              // opt-in via -o ff4 / ff4=1
+    bool has_pll = false;                              // design contains an altera_pll
     bool is_alm_legal(uint32_t lab, uint8_t alm) const; // lab.cc
     bool ff4_has_sync_load(const FFControlSet &ctrlset) const;
     bool ff4_lut_feeds_only(const CellInfo *lut, const CellInfo *ff_a, const CellInfo *ff_b) const;

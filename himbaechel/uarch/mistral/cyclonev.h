@@ -47,6 +47,7 @@ struct CycloneV
     static constexpr block_type_t GPIO = "GPIO";
     static constexpr block_type_t DQS16 = "DQS16";
     static constexpr block_type_t CMUXHG = "CMUXHG";
+    static constexpr block_type_t FPLL = "FPLL";
     static constexpr block_type_t M10K = "M10K";
 
     // Ports
@@ -76,7 +77,15 @@ struct CycloneV
     static constexpr bmux_type_t BDFF1L = "BDFF1L";
     static constexpr bmux_type_t BEF_SEL = "BEF_SEL";
     static constexpr bmux_type_t BMODE = "BMODE";
+    static constexpr bmux_type_t BOT_1_CORECLK_SEL = "BOT_1_CORECLK_SEL";
+    static constexpr bmux_type_t BOT_1_INCLK_SEL = "BOT_1_INCLK_SEL";
+    static constexpr bmux_type_t BOT_1_OUTCLK_SEL = "BOT_1_OUTCLK_SEL";
     static constexpr bmux_type_t BOT_CLK_INV = "BOT_CLK_INV";
+    static constexpr bmux_type_t BOT_CLK_SEL = "BOT_CLK_SEL";
+    static constexpr bmux_type_t BOT_CORECLK_SEL = "BOT_CORECLK_SEL";
+    static constexpr bmux_type_t BOT_INCLK_SEL = "BOT_INCLK_SEL";
+    static constexpr bmux_type_t BOT_R_SEL = "BOT_R_SEL";
+    static constexpr bmux_type_t BOT_W_INV = "BOT_W_INV";
     static constexpr bmux_type_t BOT_W_SEL = "BOT_W_SEL";
     static constexpr bmux_type_t BPKREG0 = "BPKREG0";
     static constexpr bmux_type_t BPKREG1 = "BPKREG1";
@@ -142,7 +151,11 @@ struct CycloneV
     static constexpr bmux_type_t TEF_SEL = "TEF_SEL";
     static constexpr bmux_type_t TESTSYN_ENOUT_SELECT = "TESTSYN_ENOUT_SELECT";
     static constexpr bmux_type_t TMODE = "TMODE";
+    static constexpr bmux_type_t TOP_CE0_SEL = "TOP_CE0_SEL";
+    static constexpr bmux_type_t TOP_CLK_INV = "TOP_CLK_INV";
     static constexpr bmux_type_t TOP_CLK_SEL = "TOP_CLK_SEL";
+    static constexpr bmux_type_t TOP_CORECLK_SEL = "TOP_CORECLK_SEL";
+    static constexpr bmux_type_t TOP_INCLK_SEL = "TOP_INCLK_SEL";
     static constexpr bmux_type_t TOP_W_INV = "TOP_W_INV";
     static constexpr bmux_type_t TOP_W_SEL = "TOP_W_SEL";
     static constexpr bmux_type_t TPKREG0 = "TPKREG0";
@@ -192,8 +205,12 @@ struct CycloneV
     }
     void bmux_r_set(block_type_t btype, pos_t pos, bmux_type_t mux, int midx, uint64_t s)
     {
-        // All bits must be given; other than LUT and M10K contents these are small
+        // Mistral's RAM-type fields must be given in full bytes.
         int digits = (mux == std::string(LUT_MASK)) ? 16 : (mux == std::string(RAM)) ? 10 : 2;
+        if (mux == std::string("LOCK_FILTER_CFG_SETTING"))
+            digits = 4;
+        if (mux == std::string("FRACTIONAL_DIVISION_SETTING"))
+            digits = 8;
         std::string value;
         for (int i = digits - 1; i >= 0; i--)
             value += "0123456789abcdef"[(s >> (4 * i)) & 0xf];

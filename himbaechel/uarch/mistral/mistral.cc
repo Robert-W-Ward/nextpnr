@@ -154,10 +154,21 @@ void MistralImpl::reserve_route(uint32_t lab, WireId dst, int index)
 bool MistralImpl::checkPipAvail(PipId pip) const
 {
     int lab = tile_to_lab.at(pip.tile);
-    if (lab == -1)
-        return true;
-    auto &blocked_pips = labs.at(lab).blocked_pips;
-    return blocked_pips.empty() || !blocked_pips.at(pip.index);
+    if (lab != -1) {
+        auto &blocked_pips = labs.at(lab).blocked_pips;
+        if (!blocked_pips.empty() && blocked_pips.at(pip.index))
+            return false;
+    }
+    // The fixed M9->FPLL reference tap is not a general-routing resource.
+    // Leave it out of ordinary routing searches when no PLL is present so
+    // G9/C08 route tie-breaking is unchanged; designs with a PLL allow it
+    // for the dedicated global router.
+    if (!has_pll) {
+        Loc loc = ctx->getPipLocation(pip);
+        if (loc.x == 0 && loc.y == 0 && ctx->getWireType(ctx->getPipDstWire(pip)) == ctx->id("PLLREF"))
+            return false;
+    }
+    return true;
 }
 
 bool MistralImpl::wires_connected(WireId src, WireId dst) const
@@ -173,8 +184,11 @@ void MistralImpl::assign_cell_info()
     ctx->assignArchInfo(); // sets flat_index
     cell_info.clear();
     cell_info.resize(ctx->cells.size());
+    has_pll = false;
     for (auto &cell : ctx->cells) {
         CellInfo *ci = cell.second.get();
+        if (ci->type == id_altera_pll)
+            has_pll = true;
         if (is_comb_cell(ci->type) || ci->type.in(id_MISTRAL_BUF, id_MISTRAL_MLAB))
             assign_comb_info(ci);
         else if (ci->type == id_MISTRAL_FF)
@@ -203,8 +217,12 @@ void MistralImpl::configurePlacerHeap(PlacerHeapCfg &cfg)
     cfg.ff_bel_bucket = id_MISTRAL_FF;
     cfg.ff_control_set_groups.resize(1);
     for (int z = 0; z < 10; z++) {
-        cfg.ff_control_set_groups.at(0).push_back(z * 6 + 2);
-        cfg.ff_control_set_groups.at(0).push_back(z * 6 + 4);
+        // G9 exposes all four ALM FF bels as MISTRAL_FF, with FF1/FF3
+        // rejected by legality unless -o ff4 is set. Keep every FF z in the
+        // control-set map so HeAP can legalise (and reject) secondary slots
+        // instead of throwing in z_to_ctrl_set.at().
+        for (int i = 0; i < 4; i++)
+            cfg.ff_control_set_groups.at(0).push_back(z * 6 + 2 + i);
     }
     cfg.ctrl_set_max_radius = std::vector<int>{9, 7, 5, 3, 2};
 

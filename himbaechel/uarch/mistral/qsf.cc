@@ -56,6 +56,8 @@ void set_location_assignment_cmd(MistralImpl *uarch, const option_map_t &options
 void set_instance_assignment_cmd(MistralImpl *uarch, const option_map_t &options,
                                  const std::vector<std::string> &pos_args)
 {
+    if (options.at("name").at(0) == "PLL_COMPENSATION_MODE" && pos_args.at(0) != "DIRECT")
+        log_error("Only PLL_COMPENSATION_MODE DIRECT is supported.\n");
     uarch->io_attr[uarch->ctx->id(options.at("to").at(0))][uarch->ctx->id(options.at("name").at(0))] = pos_args.at(0);
 }
 

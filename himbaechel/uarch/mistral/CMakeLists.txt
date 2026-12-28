@@ -12,6 +12,8 @@ set(SOURCES
     mistral.h
     pack.cc
     pins.cc
+    pll.cc
+    pll.h
     qsf.cc
 )
 
@@ -26,7 +28,7 @@ if (NOT IMPORT_BBA_FILES)
     endif()
     file(REAL_PATH "${MISTRAL_ROOT}" MISTRAL_ROOT_DIR EXPAND_TILDE)
 
-    set(MISTRAL_REVISION e8616717ba758d7515a77fdeb8d7ef53f3ac5471 CACHE STRING "Pinned Mistral git revision (local lab dependency override)")
+    set(MISTRAL_REVISION 665cb3c249458018d34f9edac6fdccd43fe797c4 CACHE STRING "Pinned Mistral git revision (local lab dependency override)")
     execute_process(
         COMMAND git rev-parse HEAD
         WORKING_DIRECTORY ${MISTRAL_ROOT_DIR}

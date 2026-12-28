@@ -21,6 +21,7 @@
 #include "log.h"
 #include "mistral.h"
 #include "nextpnr.h"
+#include "pll.h"
 #include "timing.h"
 #include "util.h"
 
@@ -131,22 +132,78 @@ struct MistralBitgen
 
     void write_clkbuf_cell(CellInfo *ci, int x, int y, int bi)
     {
-        (void)ci; // currently unused
         auto pos = CycloneV::xy2pos(x, y);
-        cv->bmux_r_set(CycloneV::CMUXHG, pos, CycloneV::INPUT_SEL, bi, 0x1b); // hardcode to general routing
+        int select = 0x1b; // general routing
+        if (auto *net = ci->getPort(id_PLLIN)) {
+            // e50f-p2p: PLLCOUT.c -> PLLIN.(4+c), CMUXHG selector adds 8.
+            int i = bi == DirectPll::lane[0] ? 0 : 1;
+            if (x != 0 || y != 22 || bi != DirectPll::lane[i] || !net->driver.cell ||
+                net->driver.cell->type != id_altera_pll || net->driver.port != ctx->idf("outclk[%d]", i) ||
+                !net->wires.count(ctx->getBelPinWire(ci->bel, id_PLLIN)))
+                log_error("Invalid dedicated PLL route to '%s'.\n", ctx->nameOf(ci));
+            select = 12 + DirectPll::counter[i];
+        }
+        cv->bmux_r_set(CycloneV::CMUXHG, pos, CycloneV::INPUT_SEL, bi, select);
         cv->bmux_m_set(CycloneV::CMUXHG, pos, CycloneV::TESTSYN_ENOUT_SELECT, bi, CycloneV::PRE_SYNENB);
+    }
+
+    // Adapted from DeanoC/nextpnr 219c260e mistral/bitstream.cc. The e50f
+    // reference tap, counters and auxiliary bandgap differ from sx50f.
+    void write_pll_cell(CellInfo *ci, int x, int y)
+    {
+        auto sol = solve_pll(ctx, ci);
+        auto pos = CycloneV::xy2pos(x, y);
+        auto raw = [&](const char *key, int val, int index = 0) {
+            cv->bmux_r_set(CycloneV::FPLL, pos, key, index, val);
+        };
+        auto flag = [&](const char *key, bool val, int index = 0) {
+            cv->bmux_b_set(CycloneV::FPLL, pos, key, index, val);
+        };
+        auto *ref = ci->getPort(id_refclk);
+        if (!ref || !ref->wires.count(ctx->getBelPinWire(ci->bel, id_refclk)))
+            log_error("PLL '%s': missing dedicated reference route.\n", ctx->nameOf(ci));
+        raw("CLKIN_0_SRC", 4);
+        raw("FBCLK_MUX_2", 1);
+        raw("TCLK_SEL", 0);
+        raw("VCO_DIV", 0);
+        raw("BWCTRL", sol.bw);
+        raw("CP_CURRENT", sol.cp);
+        raw("LOCK_FILTER_CFG_SETTING", 0x19);
+        raw("UNLOCK_FILTER_CFG_SETTING", 2);
+        raw("FRACTIONAL_DIVISION_SETTING", 1);
+        flag("CTRL_OVERRIDE_SETTING", false);
+        flag("NREVERT_INVERT", true);
+        flag("FPLL_ENABLE", true);
+        for (int p = 0; p < 8; p++)
+            flag(stringf("VCO_PH%d_EN", p).c_str(), true);
+
+        raw("M_CNT_HI_DIV_SETTING", (sol.m + 1) / 2);
+        raw("M_CNT_LO_DIV_SETTING", sol.m / 2);
+        flag("M_CNT_ODD_DIV_DUTY_EN", sol.m % 2);
+        raw("M_CNT_LO_PRESET_SETTING", 1 + sol.phase / 8);
+        raw("M_CNT_PH_MUX_PRESET_SETTING", sol.phase % 8);
+        raw("N_CNT_HI_DIV_SETTING", (sol.n + 1) / 2);
+        raw("N_CNT_LO_DIV_SETTING", sol.n / 2);
+        for (int i = 0; i < 2; i++) {
+            int c = sol.counter[i], div = sol.div[i];
+            flag(stringf("C%d_COUT_EN", c).c_str(), true);
+            raw("CNT_IN_SRC", 0, c);
+            raw("DPRIO0_CNT_HI_DIV", ((div + 1) / 2) & 0xff, c);
+            raw("DPRIO0_CNT_LO_DIV", (div / 2) & 0xff, c);
+            flag("DPRIO0_CNT_ODD_DIV_EVEN_DUTY_EN", div % 2, c);
+        }
+        // Routed active-high rst uses the default NRESET0 inversion.
+        cv->bmux_b_set(CycloneV::FPLL, CycloneV::xy2pos(0, 37), "PL_AUX_BG_POWERDOWN", 0, true);
     }
 
     void write_m10k_cell(CellInfo *ci, int x, int y, int bi)
     {
         auto pos = CycloneV::xy2pos(x, y);
 
-        // Notes:
-        // DATA_FLOW_THRU is probably transparent reads.
-
+        bool tdp = ci->params.count(id_CFG_TDP);
         auto dbits = ci->params.at(id_CFG_DBITS).as_int64();
 
-        cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::A_DATA_FLOW_THRU, bi, 1);
+        cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::A_DATA_FLOW_THRU, bi, tdp);
         cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::A_DATA_WIDTH, bi, dbits);
         cv->bmux_m_set(CycloneV::M10K, pos, CycloneV::A_FAST_WRITE, bi, dbits == 40 ? CycloneV::SLOW : CycloneV::FAST);
         cv->bmux_m_set(CycloneV::M10K, pos, CycloneV::A_OUTPUT_SEL, bi, CycloneV::ASYNC);
@@ -155,7 +212,7 @@ struct MistralBitgen
         cv->bmux_r_set(CycloneV::M10K, pos, CycloneV::A_WL_DELAY, bi, 2);
         cv->bmux_r_set(CycloneV::M10K, pos, CycloneV::A_WR_TIMER_PULSE, bi, 0x0b);
 
-        cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::B_DATA_FLOW_THRU, bi, 1);
+        cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::B_DATA_FLOW_THRU, bi, tdp);
         cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::B_DATA_WIDTH, bi, dbits);
         cv->bmux_m_set(CycloneV::M10K, pos, CycloneV::B_FAST_WRITE, bi, dbits == 40 ? CycloneV::SLOW : CycloneV::FAST);
         cv->bmux_m_set(CycloneV::M10K, pos, CycloneV::B_OUTPUT_SEL, bi, CycloneV::ASYNC);
@@ -165,12 +222,33 @@ struct MistralBitgen
         cv->bmux_r_set(CycloneV::M10K, pos, CycloneV::B_WR_TIMER_PULSE, bi, 0x0b);
 
         cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::TOP_CLK_SEL, bi, 1);
-        cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::TOP_W_INV, bi, dbits != 40);
-        cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::TOP_W_SEL, bi, dbits != 40);
-        cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::BOT_CLK_INV, bi, dbits != 40);
-        cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::BOT_W_SEL, bi, dbits != 40);
-
-        cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::TRUE_DUAL_PORT, bi, 0);
+        bool narrow_sdp = !tdp && dbits != 40;
+        cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::TOP_W_INV, bi, narrow_sdp);
+        cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::TOP_W_SEL, bi, narrow_sdp);
+        cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::BOT_CLK_INV, bi, narrow_sdp);
+        cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::BOT_W_SEL, bi, narrow_sdp);
+        if (tdp) {
+            // DeanoC/nextpnr 219c260e, mistral/bitstream.cc: independent
+            // input/core clocks and enables, write-through on both ports.
+            cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::TOP_CLK_INV, bi, false);
+            cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::BOT_W_INV, bi, false);
+            // Both enables are disconnected together for the bypass mode.
+            bool enabled = ci->getPort(id_A1EN) != nullptr;
+            cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::TOP_CE0_SEL, bi, enabled);
+            cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::TOP_CORECLK_SEL, bi, enabled);
+            cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::TOP_INCLK_SEL, bi, enabled);
+            cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::BOT_CLK_SEL, bi, 1);
+            cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::BOT_CORECLK_SEL, bi, enabled);
+            cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::BOT_INCLK_SEL, bi, enabled);
+            cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::BOT_1_CORECLK_SEL, bi, 1);
+            cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::BOT_1_INCLK_SEL, bi, 1);
+            cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::BOT_1_OUTCLK_SEL, bi, 1);
+        } else {
+            NetInfo *rden = ci->getPort(id_B1EN);
+            if (rden && rden->name != ctx->id("$PACKER_VCC_NET"))
+                cv->bmux_n_set(CycloneV::M10K, pos, CycloneV::BOT_R_SEL, bi, 1);
+        }
+        cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::TRUE_DUAL_PORT, bi, tdp);
 
         cv->bmux_b_set(CycloneV::M10K, pos, CycloneV::DISABLE_UNUSED, bi, 0);
 
@@ -208,8 +286,10 @@ struct MistralBitgen
             int bi = loc.z; // IO, CLKBUF and M10K bels all start from zero
             if (uarch->is_io_cell(ci->type))
                 write_io_cell(ci, loc.x, loc.y, bi);
-            else if (uarch->is_clkbuf_cell(ci->type))
+            else if (uarch->is_clkbuf_cell(ci->type) || ci->type == id_MISTRAL_PLLBUF)
                 write_clkbuf_cell(ci, loc.x, loc.y, bi);
+            else if (ci->type == id_altera_pll)
+                write_pll_cell(ci, loc.x, loc.y);
             else if (ci->type == id_MISTRAL_M10K)
                 write_m10k_cell(ci, loc.x, loc.y, bi);
         }
