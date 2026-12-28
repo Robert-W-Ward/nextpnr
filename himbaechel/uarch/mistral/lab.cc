@@ -62,6 +62,13 @@ void MistralImpl::create_labs()
                 alm.comb_out[i] = ctx->getBelPinWire(alm.lut_bels[i], id_COMBOUT);
                 alm.sel_ef[i] = ctx->getBelPinWire(alm.ff_bels[i * 2], id_SDATA);
             }
+            // Clock and enable grouping is verified; do not assert the
+            // unsupported TCLR/BCLR physical grouping as proven.
+            for (auto pin : {id_CLK, id_ENA}) {
+                for (int i = 0; i < 2; i++)
+                    NPNR_ASSERT(ctx->getBelPinWire(alm.ff_bels[i], pin) ==
+                                ctx->getBelPinWire(alm.ff_bels[3 - i], pin));
+            }
             for (int i = 0; i < 4; i++) {
                 alm.ff_in[i] = ctx->getBelPinWire(alm.ff_bels[i], id_DATAIN);
                 for (PipId pip : ctx->getPipsDownhill(ctx->getBelPinWire(alm.ff_bels[i], id_Q)))
@@ -326,6 +333,22 @@ bool MistralImpl::is_alm_legal(uint32_t lab, uint8_t alm) const
     if (luts[0] && luts[1] && comb_info(luts[0]).is_carry != comb_info(luts[1]).is_carry)
         return false;
 
+    const bool has_secondary = (ffs[1] != nullptr) || (ffs[3] != nullptr);
+    const bool extended_mode =
+            (luts[0] && (luts[0]->type == id_MISTRAL_ALUT6 || comb_info(luts[0]).is_extended)) ||
+            (luts[1] && (luts[1]->type == id_MISTRAL_ALUT6 || comb_info(luts[1]).is_extended));
+    if (lab_ff4 && has_secondary) {
+        // Reset inheritance between the control groups is not qualified, so
+        // reject any connected async clear in this ALM, including a primary
+        // register's clear in another group.
+        for (const CellInfo *ff : ffs) {
+            if (ff && ff_info(ff).ctrlset.aclr.connected())
+                return false;
+        }
+        if (carry_mode || extended_mode)
+            return false;
+    }
+
     // For each ALM half; check FF control set sharing and input routeability
     for (int i = 0; i < 2; i++) {
         // There are two ways to route from the fabric into FF data - either routing through a LUT or using the E/F
@@ -342,12 +365,29 @@ bool MistralImpl::is_alm_legal(uint32_t lab, uint8_t alm) const
             const CellInfo *ff = ffs[i * 2 + j];
             if (!ff)
                 continue;
-            if (j == 1)
-                return false; // TODO: why are these FFs broken?
-            if (found_ff) {
-                // Two FFs in the same half with an incompatible control set
-                if (ctrlset != ff_info(ff).ctrlset)
+            if (j == 1) {
+                if (!lab_ff4)
+                    return false; // secondary registers require explicit opt-in
+                // Secondary registers are qualified for ordinary data and
+                // enable paths only; reject unverified clear/load/SDATA modes.
+                const auto &ctrl = ff_info(ff).ctrlset;
+                if (ctrl.aclr.connected() || ctrl.sclr.connected() || ctrl.sload.connected() ||
+                    ff_info(ff).sdata != nullptr)
                     return false;
+            }
+            if (found_ff) {
+                const auto &other = ff_info(ff).ctrlset;
+                // Data-half controls SCLR/SLOAD are shared, not enable/clock.
+                if (!(ctrlset.sclr == other.sclr) || !(ctrlset.sload == other.sload))
+                    return false;
+                if (lab_ff4) {
+                    if (ff4_has_sync_load(ctrlset) || ff4_has_sync_load(other) ||
+                        ff_info(ff).sdata != nullptr || ff_info(ffs[i * 2]).sdata != nullptr)
+                        return false;
+                    // A full half owns its LUT output and all three output pins.
+                    if (luts[i] && !ff4_lut_feeds_only(luts[i], ffs[i * 2], ff))
+                        return false;
+                }
             } else {
                 ctrlset = ff_info(ff).ctrlset;
             }
@@ -371,6 +411,36 @@ bool MistralImpl::is_alm_legal(uint32_t lab, uint8_t alm) const
         }
     }
 
+    // TCLK_SEL drives FF0+FF3 and BCLK_SEL drives FF1+FF2. Keep the verified
+    // clock/enable group checks; async clears are handled conservatively above.
+    for (auto group : {std::make_pair(0, 3), std::make_pair(1, 2)}) {
+        const CellInfo *a = ffs[group.first], *b = ffs[group.second];
+        if (a == nullptr || b == nullptr)
+            continue;
+        const auto &x = ff_info(a).ctrlset, &y = ff_info(b).ctrlset;
+        if (!(x.clk == y.clk) || !(x.ena == y.ena))
+            return false;
+    }
+
+    return true;
+}
+
+bool MistralImpl::ff4_has_sync_load(const FFControlSet &ctrlset) const
+{
+    // assign_ff_info ties SLOAD to the packer GND net when only SCLR is used;
+    // that placeholder is not a real synchronous load.
+    return ctrlset.sload.net != nullptr && ctrlset.sload.net->name != ctx->id("$PACKER_GND_NET");
+}
+
+bool MistralImpl::ff4_lut_feeds_only(const CellInfo *lut, const CellInfo *ff_a, const CellInfo *ff_b) const
+{
+    const NetInfo *out = comb_info(lut).comb_out;
+    if (out == nullptr)
+        return true;
+    for (const auto &user : out->users) {
+        if ((user.cell != ff_a && user.cell != ff_b) || user.port != id_DATAIN)
+            return false;
+    }
     return true;
 }
 
@@ -647,7 +717,7 @@ void MistralImpl::assign_control_sets(uint32_t lab)
             }
             reserve_route(lab, clk_wire, line);
             reserve_route(lab, ena_wire, line);
-            alm_data.clk_ena_idx[i / 2] = line;
+            alm_data.clk_ena_idx[ALMInfo::ctrl_group(i)] = line;
 
             // Park an open ACLR on an unused selector, even if its DATAIN
             // is occupied by another control (e.g. an enable).
@@ -816,7 +886,8 @@ void MistralImpl::reassign_alm_inputs(uint32_t lab, uint8_t alm)
         // FF route-through will never be inserted if LUT is used
         if (luts[i])
             continue;
-        for (int j = 0; j < 2; j++) {
+        for (int n = 0; n < 2; n++) {
+            const int j = (i == 1 && lab_ff4) ? 1 - n : n;
             CellInfo *ff = ffs[i * 2 + j];
             if (!ff || !ff_info(ff).datain || alm_data.l6_mode || alm_data.carry_mode)
                 continue;

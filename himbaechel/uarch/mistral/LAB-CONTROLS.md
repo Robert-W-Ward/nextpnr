@@ -18,6 +18,48 @@ images used locally regenerated control settings on Quartus reference
 routing and JTAG logic; independently routed open images were verified
 offline.
 
+## Opt-in FF4 (secondary ALM registers)
+
+`-o ff4` (or `-o ff4=1`) enables FF1/FF3 under the guarded model adapted
+from Deano Calver's opt-in secondary-register work. The verified
+clock+enable selectors group as `TCLK_SEL` for FF0+FF3 and `BCLK_SEL`
+for FF1+FF2. The data path, `EF_SEL`, mirrored `PKREG`, `SCLR_DIS` and
+`SLOAD_EN` remain per ALM half. Async-clear physical grouping
+(`TCLR_SEL`/`BCLR_SEL`) is not asserted as proven. Without `-o ff4`,
+FF1/FF3 are rejected by placement legality (their BEL type is
+`MISTRAL_FF` so the optional model can use them); the default packing,
+legality and C08 behavior are unchanged.
+
+The guarded rules are conservative:
+
+* Clock, polarity and enable must match within each verified physical
+  group (FF0+FF3 and FF1+FF2).
+* Any ALM containing a secondary register rejects every connected async
+  clear, including a primary register's clear in the other group, to
+  avoid relying on unverified reset inheritance. Carry/arithmetic and
+  extended/LUT6 modes are also rejected with odd slots.
+* Registers sharing an ALM half must share SCLR/SLOAD. A real sync load,
+  any SDATA use, or a LUT output with fanout beyond that half's two
+  registers is rejected for a full half.
+* Secondary registers are limited to ordinary data and enable paths:
+  connected async/sync clear, sync load or SDATA on FF1/FF3 is rejected.
+  Ordinary four-register dense/slot windows on LAB and MLAB, including
+  independent outer/inner enables, are the evaluated scope.
+* Explicit paired BEL preservation in the packer is enabled only with
+  `-o ff4`; the default packer behavior is unchanged. A JSON written
+  with the option records `mistral/ff4`; loading or writing it without
+  `-o ff4=1` is refused.
+
+Rebuild the chip database together with the executable. G9.1 checked
+192 placed register paths in offline open-flow images. Four pinless
+Quartus reference images on a DE0-CV matched 4,564 measured 16-bit
+words (LC06 and LC6X). This verifies the reference behavior, not a
+hardware load of the open images. Secondary clear/load/feedback modes,
+shared SDATA, arithmetic/extended-mode interactions, register
+feedback and general multi-clock claims are out of scope. The option is
+local fork evidence built from the pinned base, not an upstream default
+or a family-wide claim.
+
 ## License
 
 The port is distributed under nextpnr's ISC license. Existing copyright

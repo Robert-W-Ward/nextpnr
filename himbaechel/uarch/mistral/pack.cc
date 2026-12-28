@@ -541,6 +541,10 @@ struct MistralPacker
             if (already_used_drivers.count(din->name))
                 continue;
             CellInfo *comb = din->driver.cell;
+            // Preserve explicit paired BEL assignments only under the opt-in
+            // FF4 model; the default cluster behavior must stay unchanged.
+            if (uarch->lab_ff4 && ci->attrs.count(ctx->id("BEL")) && comb->attrs.count(ctx->id("BEL")))
+                continue;
             if (comb->cluster != ClusterId()) {
                 if (!can_add_dff_to_cluster(ctx->getClusterRootCell(comb->cluster), ci))
                     continue;
@@ -579,6 +583,17 @@ struct MistralPacker
 void MistralImpl::pack()
 {
     const ArchArgs &args = ctx->args;
+    auto ff4_setting = ctx->settings.find(ctx->id("mistral/ff4"));
+    bool recorded = false;
+    if (ff4_setting != ctx->settings.end())
+        recorded = ff4_setting->second.is_string ? ff4_setting->second.as_string() == "1"
+                                                 : ff4_setting->second.as_bool();
+    if (recorded && !lab_ff4)
+        log_error("This design was packed or placed with -o ff4; pass -o ff4=1 again.\n");
+    if (lab_ff4)
+        ctx->settings[ctx->id("mistral/ff4")] = 1;
+    else if (ff4_setting != ctx->settings.end())
+        ctx->settings.erase(ff4_setting);
     if (args.options.count("qsf"))
         loadConstraints(args.options.at("qsf").as<std::string>());
 

@@ -304,10 +304,13 @@ struct MistralBitgen
             // PKREG (input selection)
             if (uarch->wires_connected(alm_data.sel_ef[i / 2], alm_data.ff_in[i]))
                 cv->bmux_b_set(block_type, pos, pkreg[i], alm, true);
-            // Control set
+            // Control set. Clock+enable selectors follow the verified
+            // physical groups (T*: FF0/FF3, B*: FF1/FF2), not the data halves.
+            // Async-clear grouping is not asserted; FF4 rejects connected clears.
+            const int group = ALMInfo::ctrl_group(i);
             // CLK+ENA
-            int ce_idx = alm_data.clk_ena_idx[i / 2];
-            cv->bmux_m_set(block_type, pos, clk_sel[i / 2], alm, clk_choice[ce_idx]);
+            int ce_idx = alm_data.clk_ena_idx[group];
+            cv->bmux_m_set(block_type, pos, clk_sel[group], alm, clk_choice[ce_idx]);
             if (ffInfo(ff).ctrlset.clk.inverted)
                 cv->bmux_b_set(block_type, pos, clk_inv[ce_idx], 0, true);
             if (ff->getPort(id_ENA) != nullptr) { // not using ffInfo.ctrlset, this has a fake net always to
@@ -426,6 +429,12 @@ struct MistralBitgen
 
 void MistralImpl::write_bitstream(const std::string &filename)
 {
+    auto setting = ctx->settings.find(ctx->id("mistral/ff4"));
+    bool recorded = false;
+    if (setting != ctx->settings.end())
+        recorded = setting->second.is_string ? setting->second.as_string() == "1" : setting->second.as_bool();
+    if (recorded && !lab_ff4)
+        log_error("This design was packed or placed with -o ff4; pass -o ff4=1 again.\n");
     CycloneV cyclonev(ctx->args.device);
     MistralBitgen gen(ctx, this, &cyclonev);
     gen.run();

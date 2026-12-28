@@ -228,10 +228,15 @@ def create_alm(cv, tt, ports, z, lab):
         ff_in.append(add_wire(tt, f"FFIN[{(z * 4) + i}]", "FFIN"))
         tt.create_pip(comb_out[i // 2], ff_in[i], "LAB")
         tt.create_pip(sel_ef[i // 2], ff_in[i], "LAB")
-        # FF bel
-        bel = tt.create_bel(f"ALM{z}_FF{i}", "MISTRAL_UNUSABLE_FF" if (i % 2 == 1) else "MISTRAL_FF" , z=z * 6 + BelZ.FF0 + i)
-        tt.add_bel_pin(bel, "CLK", sel_clk[i // 2], PinType.INPUT)
-        tt.add_bel_pin(bel, "ENA", sel_ena[i // 2], PinType.INPUT)
+        # FF bel. Clock+enable selectors follow the verified physical groups:
+        # T* drives FF0/FF3, B* drives FF1/FF2. Data, E/F, PKREG, SCLR, SLOAD
+        # and the unverified ACLR grouping remain per ALM half; an ALM using
+        # a secondary FF rejects any connected async clear. Legality still
+        # rejects FF1/FF3 unless the opt-in ff4 option is enabled.
+        bel = tt.create_bel(f"ALM{z}_FF{i}", "MISTRAL_FF", z=z * 6 + BelZ.FF0 + i)
+        group = 1 if i in (1, 2) else 0
+        tt.add_bel_pin(bel, "CLK", sel_clk[group], PinType.INPUT)
+        tt.add_bel_pin(bel, "ENA", sel_ena[group], PinType.INPUT)
         tt.add_bel_pin(bel, "ACLR", sel_aclr[i // 2], PinType.INPUT)
         tt.add_bel_pin(bel, "SCLR", lab.sclr_wire, PinType.INPUT)
         tt.add_bel_pin(bel, "SLOAD", lab.sload_wire, PinType.INPUT)

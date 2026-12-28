@@ -36,6 +36,8 @@ po::options_description MistralImpl::getUArchOptions()
     specific.add_options()("qsf", po::value<std::string>(), "path to QSF constraints file");
     specific.add_options()("bt", po::value<std::string>(), "bitstream in Mistral text format to write");
     specific.add_options()("compress-rbf", "generate compressed bitstream");
+    specific.add_options()("ff4", po::value<std::string>()->implicit_value("1"),
+                           "opt in to secondary ALM registers (FF1/FF3) under the guarded FF4 rules");
     return specific;
 }
 
@@ -48,6 +50,15 @@ void MistralImpl::init_database(Arch *arch)
 void MistralImpl::init(Context *ctx)
 {
     HimbaechelAPI::init(ctx);
+    lab_ff4 = false;
+    auto ff4 = ctx->args.options.find("ff4");
+    if (ff4 != ctx->args.options.end() && !ff4->second.defaulted()) {
+        const std::string value = ff4->second.as<std::string>();
+        if (value == "1" || value == "true")
+            lab_ff4 = true;
+        else if (value != "0" && value != "false")
+            log_error("Invalid value '%s' for -o ff4; use -o ff4 or -o ff4=1.\n", value.c_str());
+    }
     create_labs();
 }
 

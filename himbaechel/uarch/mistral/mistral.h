@@ -161,8 +161,10 @@ struct ALMInfo
     bool l6_mode = false;
     bool carry_mode = false;
 
-    // Which CLK/ENA and ACLR is chosen for each half
+    // CLK/ENA: group 0 (T) drives FF0/FF3, group 1 (B) drives FF1/FF2.
+    // ACLR stays indexed by data half; secondary occupancy forbids active ACLR.
     std::array<int, 2> clk_ena_idx{}, aclr_idx{};
+    static int ctrl_group(int ff) { return (ff == 0 || ff == 3) ? 0 : 1; }
 
     // For keeping track of how many inputs are currently being used, for the LAB routeability check
     int unique_input_count = 0;
@@ -296,7 +298,10 @@ struct MistralImpl : HimbaechelAPI
     ControlSig get_ctrlsig(const CellInfo *cell, IdString port, bool explicit_const = false);
     FFControlSet get_ctrlset(const CellInfo *cell);
 
+    bool lab_ff4 = false;                              // opt-in via -o ff4 / ff4=1
     bool is_alm_legal(uint32_t lab, uint8_t alm) const; // lab.cc
+    bool ff4_has_sync_load(const FFControlSet &ctrlset) const;
+    bool ff4_lut_feeds_only(const CellInfo *lut, const CellInfo *ff_a, const CellInfo *ff_b) const;
     // Change of cell bound to bel is notified before it is done, so that one is given explicitly
     void update_alm_input_count(uint32_t lab, uint8_t alm, BelId changed_bel, const CellInfo *new_cell); // lab.cc
     bool check_lab_input_count(uint32_t lab) const;                                                      // lab.cc
